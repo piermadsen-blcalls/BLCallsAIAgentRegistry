@@ -1210,6 +1210,25 @@ Continued from the 8/7 Scores work; large session. What moved:
 - **Tests:** node 220/220 (`tests/suspicious-tab.test.js` rewritten: 14 tests over made-up numbers; `security-lockdown.test.js` covers `canoe_blocks`; `scripts/check_anon_access.js` lists the 071 table and RPCs). `supabase/tests/071_suspicious_tab_v3_test.sql` + `rollbacks/071_suspicious_tab_v3_down.sql` run in a throwaway PGlite 0.2.17 harness (stubs + 069 + 070, not committed): the 071 test fails before 071 and passes after; 071 re-runs cleanly; the 070 test fails after 071 (it asserts `suspicious_odd_timing`) and passes again after the rollback; the rollback restores the 070 catalog exactly (function bodies, grants, policies, the source check); re-apply + test pass. The page was rendered locally from made-up rows with `sbFetch` stubbed (every sub-tab, an open row, the Decided list, the CSV text): no console errors.
 - **Not checked:** the page against live Supabase (no sign-in in this session), the search's speed on 30 days of prod transcripts, and the CSV opened in Excel. Apply 071 before merging the page, or the Suspicious tab's new lists 404.
 
+## Week of Nov 30, 2026
+
+### 2026-11-30 (Pier) - Claude connector is live (branch `fm/registry-connector`)
+- **Switched on (2026-11-20, after PR #37 merged), each step checked before the next:**
+  - 066, 067, 068 applied to prod from main. 066's catalog self-check and the 067 asserts passed; `canoe_calls_mcp_cover_idx` built concurrently and is valid; `scripts/check_anon_access.js` all PASS.
+  - Supabase Auth: Site URL is the Netlify app; OAuth 2.1 server on, Authorization Path `/oauth/consent`, dynamic client registration on. Discovery answers with a registration endpoint.
+  - `mcp` deployed from main with `--no-verify-jwt` (the function checks the token itself).
+- **Proof (server side, read-only):**
+  - No token: 401 with `WWW-Authenticate` pointing at the protected-resource document, which names the Supabase auth server. A forged token: 401 `invalid_token`.
+  - Claude registered as a dynamic client (redirect `claude.ai/api/mcp/auth_callback` only), the captain signed in on the consent card and approved, and tokens were issued and refreshed (two connector sessions, one of them refreshing for 10 days).
+  - Tool calls are logged in `mcp_query_log` with the signed-in user and client: two `list_values` calls on 2026-11-23. Re-run on prod with the same window, they match the direct `canoe_calls` query (the 7-day call returned 60 rows, the 60-row cap of 157 verticals; the 30-day solar call 2 of 2). `mcp.calls` and `canoe_calls` agree on the last day's count.
+  - The captain's Claude Code session lists the tools today (initialize/list traffic, 200s). No tool call has been logged since 2026-11-23, so `describe_data` / `aggregate_calls` from today have no log rows yet.
+- **Existing app unaffected:** Netlify page and `/oauth/consent` 200; Sync, Gemini submit/ingest and alert workflows green since; `hl-call-webhook` all 200s.
+- **Open:**
+  - The Site URL was saved with a trailing slash, so the dashboard previews the consent link as `//oauth/consent`. The card works (two consents went through), but its "log out" would misroute; dropping the slash in URL Configuration fixes it.
+  - A few POSTs to `mcp` answer 400 (not from our code, likely the MCP transport rejecting a request shape); tool listing works. Worth a look if Claude reports connection errors.
+  - One authorization from 2026-12-01 was left pending (a re-add that was not approved); harmless, it expires.
+- External sources (Wispr/Jira) not pulled this session.
+
 ### 2026-12-01 (Luke) - MK-201 Suspicious tab v4: saved reason, all-time ZIPs and states, margin tie-break, phone number search (branch `fm/mk201-suspicious-v4`)
 - **Why:** daily use of MK-199 showed four gaps (Jira MK-201; the attached mock.html is the spec). 071 is live on prod (the keyword search works there).
 - **Migration `072`** (not applied; on top of 071; apply together with the page, it changes the shape of two functions the live page calls):
