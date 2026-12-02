@@ -35,7 +35,7 @@ const TABLES = [
 // PostgREST answers HEAD on an RPC with arguments 200 without running it (2026-11-13). The two
 // argument-free ones bypass RLS (SECURITY DEFINER); the 064/065 dashboard reads get a one-day range.
 // The Claude connector's reads (066/067) take no arguments; mcp_run_sql is left out (it logs).
-// The Suspicious tab's reads (069-071) get a one-day window or no arguments; its verdict and
+// The Suspicious tab's reads (069-072) get a one-day window, no arguments or placeholder digits; its verdict and
 // Blocked in Canoe writes are left out.
 const RPCS = [
   ['get_distinct_verticals', ''], ['get_distinct_accounts', ''],
@@ -46,6 +46,8 @@ const RPCS = [
   ['suspicious_repeat_callers', 'from_ts=2026-11-01T00:00:00Z&to_ts=2026-11-02T00:00:00Z'],
   ['suspicious_transcript_search', 'from_ts=2026-11-01T00:00:00Z&to_ts=2026-11-02T00:00:00Z&keywords=%7Bzz%7D'],
   ['suspicious_decided_callers', 'p_verdict=coached'], ['suspicious_coached_calls', ''],
+  ['suspicious_phone_search', 'p_mode=ends&p_digits=000'], ['suspicious_caller_stats', 'callers=%7B%7D'],   // 072
+  ['suspicious_caller_reason', 'p_caller=zz'],
 ];
 
 // PASS = no access (401/403), or a table/RPC that doesn't exist (404). A 200 is only a PASS for a

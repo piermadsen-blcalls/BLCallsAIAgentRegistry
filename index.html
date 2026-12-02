@@ -1013,6 +1013,9 @@
   .sus-exportbtn { font-family:var(--sans); font-size:12px; font-weight:600; padding:6px 14px; min-height:30px; border-radius:var(--radius-sm); border:1px solid var(--brand-navy); background:var(--surface); color:var(--brand-navy); cursor:pointer; white-space:nowrap; }
   .sus-exportbtn:hover { background:var(--brand-navy); color:#fff; }
   .sus-exportdone { color:var(--teal); font-weight:500; }
+  /* MK-201: the saved-reason note and the phone number search. */
+  .sus-saved { font-size:11.5px; color:var(--text-2); font-weight:500; }
+  .sus-phq { width:190px; min-width:0; font-family:var(--mono); }
   .sus-more { margin-top:4px; }
   @media (max-width:640px) {
     .sus-row > summary { grid-template-columns:minmax(0,1fr); }
@@ -1976,9 +1979,9 @@
         </div>
       </div>
 
-      <!-- The queue: the three sub-tabs -->
+      <!-- The queue: the four sub-tabs -->
       <div id="sus-view-queue">
-        <p class="sus-intro">Find coached or fake callers by repeat calls or by what was said, and see which verticals and publishers they use. Open a row, then <b>Listen → Read → Decide</b>: play the recording, read the transcript, and record whether it's a coached caller. Verdicts are saved per person and per phone number, and shared with the team. If you block the caller in Canoe, tick <b>Blocked in Canoe?</b> so the team knows it's done.</p>
+        <p class="sus-intro">Find coached or fake callers by repeat calls, by what was said or by phone number, and see which verticals and publishers they use. Open a row, then <b>Listen → Read → Decide</b>: play the recording, read the transcript, and record whether it's a coached caller. Verdicts are saved per person and per phone number, with the reason as it stood, and shared with the team. If you block the caller in Canoe, tick <b>Blocked in Canoe?</b> so the team knows it's done.</p>
 
         <div class="summary-strip sus-tiles sus-tiles-2">
           <div class="summary-item" title="Phone numbers calling repeatedly across ZIPs, verticals or publishers in this window"><div class="summary-val" id="sus-stat-repeat"><span class="null-mark">-</span></div><div class="summary-lbl">suspicious numbers</div></div>
@@ -1988,13 +1991,14 @@
         <div class="comp-subtabs">
           <button type="button" class="comp-subtab active" onclick="susSub('repeat',this)">Repeat callers <span id="sus-ct-repeat"></span></button>
           <button type="button" class="comp-subtab" onclick="susSub('keywords',this)">Transcript keywords <span id="sus-ct-keywords"></span></button>
+          <button type="button" class="comp-subtab" onclick="susSub('phone',this)">Phone numbers <span id="sus-ct-phone"></span></button>
           <button type="button" class="comp-subtab" onclick="susSub('stats',this)">Coached caller stats</button>
         </div>
 
         <div id="sus-pane-repeat">
           <div class="sus-controls">
-            <button type="button" id="sus-cross" class="pill active" aria-pressed="true" onclick="susToggleCross(this)" title="Only numbers spanning more than one ZIP, vertical or publisher (the suspicious-ping pattern, on connected calls)">Cross ZIP / vertical / publisher only</button>
-            <span>One number calling repeatedly (connected calls). Open a number to hear each of its calls, then decide once for the caller.</span>
+            <button type="button" id="sus-cross" class="pill active" aria-pressed="true" onclick="susToggleCross(this)" title="Only numbers spanning more than one ZIP, vertical or publisher across every call on record (the suspicious-ping pattern, on connected calls)">Cross ZIP / vertical / publisher only</button>
+            <span>Numbers with 2 or more connected calls in the Window. ZIPs, states, verticals and publishers count <b>every call on record</b>, not just the Window. Sorted by most ZIPs, then most calls, then highest 30-day margin.</span>
           </div>
           <div id="sus-repeat"><div class="comp-loading">Loading…</div></div>
         </div>
@@ -2011,6 +2015,23 @@
           </form>
           <div class="sus-controls"><span>Only connected calls whose transcript mentions <b>every</b> keyword are listed, newest first. Capitals don't matter, and "spider" also finds "spiders". Pick an agent to search only that agent's calls. The Window at the top right sets how far back it looks. This is a plain word search, not AI.</span></div>
           <div id="sus-keywords"></div>
+        </div>
+
+        <div id="sus-pane-phone" style="display:none">
+          <form class="sus-kwbar" onsubmit="event.preventDefault();susRunPhone()">
+            <label for="sus-ph-mode" class="sus-label">Phone number</label>
+            <select id="sus-ph-mode" class="settings-input sus-select" onchange="susPhoneModeChanged()">
+              <option value="ends">ends with</option>
+              <option value="starts">starts with</option>
+              <option value="contains">contains</option>
+              <option value="exact">is exactly</option>
+            </select>
+            <input type="text" id="sus-ph-q" class="settings-input sus-phq" inputmode="numeric" autocomplete="off" placeholder="e.g. 0000" aria-label="Digits to search for">
+            <button type="submit" class="sus-kwgo">Search</button>
+            <button type="button" class="settings-secondary-btn" onclick="susClearPhone()">Clear</button>
+          </form>
+          <div class="sus-controls"><span>Finds callers by the digits in their number, for example every number that <b>ends with 0000</b>. Type at least 3 digits. Spaces, brackets, dashes and + are ignored. It searches <b>every connected call on record</b>, not just the Window, and includes numbers that only called once. This is a plain search, not AI.</span></div>
+          <div id="sus-phone"></div>
         </div>
 
         <div id="sus-pane-stats" style="display:none">
@@ -7109,33 +7130,43 @@ async function claudeDeleteReport(id) {
   claudeLoadReports();
 }
 
-// ── SUSPICIOUS TAB (MK-195, MK-196, MK-199: coached-caller triage, migrations 069, 070 and 071) ─────
-// The queue has three sub-tabs: Repeat callers (suspicious_repeat_callers), Transcript keywords
-// (suspicious_transcript_search: calls whose transcript mentions every keyword, plain matching) and
-// Coached caller stats (the verticals and publishers used by callers anyone marked Agree, counted on
-// the page from suspicious_coached_calls). Odd timing went in MK-199 (it was not finding coached
-// callers); its verdicts are kept. Every row uses one grid (severity | who & why | when & verdict
-// state) and opens to Listen (recording) → Read (transcript, loaded on open, keywords highlighted) →
-// Decide. Repeat caller rows carry the number's 30-day margin.
+// ── SUSPICIOUS TAB (MK-195, MK-196, MK-199, MK-201: coached-caller triage, migrations 069-072) ─────
+// The queue has four sub-tabs: Repeat callers (suspicious_repeat_callers), Transcript keywords
+// (suspicious_transcript_search: calls whose transcript mentions every keyword, plain matching),
+// Phone numbers (suspicious_phone_search: callers whose number ends with / starts with / contains / is
+// exactly some digits, over every connected call on record) and Coached caller stats (the verticals
+// and publishers used by callers anyone marked Agree, counted on the page from
+// suspicious_coached_calls). Odd timing went in MK-199; its verdicts are kept.
+// A caller's record (suspicious_caller_stats, 072) counts every connected call on record: calls, ZIPs,
+// states, verticals, publishers, with the 30-day money and the live "why" sentence built in SQL.
+// Repeat callers, Phone numbers and the Decided lists share one caller row; keyword results are call
+// rows. Rows open to Listen (recording) → Read (transcript, loaded on open, keywords highlighted) →
+// Decide. Lists come ordered by most ZIPs, then most calls, then highest 30-day margin, then most
+// recent call; the page keeps that order.
 // A verdict is per (caller, person): Agree / Disagree / Unknown on "is this a coached caller?",
-// saved through coached_verdict_set; clicking your own verdict again removes it. A caller is
-// decided once anyone has given a verdict. "Blocked in Canoe?" (canoe_blocks) is one tick per
-// caller for the whole team, set through canoe_block_set / canoe_block_clear: a record that the
-// reviewer blocked the number in Canoe, nothing more. The Decided buttons open a list of every
-// caller anyone marked Agree (Coached call) or Unknown, whatever the window, from
-// suspicious_decided_callers; the Coached call list has the CSV export, built in the browser from
-// data the page already holds. Each section loads and fails on its own.
+// saved through coached_verdict_set, which stores the reason as it stood at that moment and returns
+// the row; clicking your own verdict again removes it. A caller is decided once anyone has given a
+// verdict; its row then shows the reason saved with the earliest verdict instead of today's numbers.
+// "Blocked in Canoe?" (canoe_blocks) is one tick per caller for the whole team, set through
+// canoe_block_set / canoe_block_clear: a record that the reviewer blocked the number in Canoe,
+// nothing more. The Decided buttons open a list of every caller anyone marked Agree (Coached call)
+// or Unknown, whatever the window, from suspicious_decided_callers; the Coached call list has the
+// CSV export, built in the browser from data the page already holds. Each section loads and fails
+// on its own.
 let susLoaded = false;
 let susRepeatRows = null;              // suspicious_repeat_callers; null = not loaded, false = failed
 let susKwRows = null;                  // suspicious_transcript_search for the last search
+let susPhoneRows = null;               // suspicious_phone_search for the last search
 let susCoachedCalls = null;            // suspicious_coached_calls: every call of every coached caller
 let susDecidedRows = null;             // suspicious_decided_callers for the open Decided list
 let susDecidedView = null;             // null (the queue) | 'coached' | 'unknown'
-const susVerdicts = {};                // caller key -> [{decided_by, verdict}]; key present = fetched
+const susVerdicts = {};                // caller key -> [{decided_by, verdict, decided_at, reason, reason_saved_at}]; key present = fetched
 const susBlocks = {};                  // caller key -> {blocked_by, blocked_at} | null; key present = fetched
+const susLiveWhy = {};                 // caller key -> the live "why" sentence from the last row rendered for it
 const susDecCounts = { coached: null, unknown: null };   // callers behind each Decided button
 let susKw = [''];                      // the keyword boxes
-let susSearched = false;               // a search has been run (its results are what the list shows)
+let susSearched = false;               // a keyword search has been run (its results are what the list shows)
+let susPhoneSearched = false;          // a phone search has been run
 const susCallLists = [];               // id -> {ids, shown}: a row's call ids, loaded 25 at a time
 const SUS_CALLS_PAGE = 25;
 
@@ -7145,6 +7176,7 @@ function suspiciousInit() {
   susAgentOptions('sus-kw-agent', AGENTS.map(a => a.ivrName));
   susRenderKwBar();
   susRenderKeywords();
+  susRenderPhone();
   susReload();
 }
 function susWin() {
@@ -7153,11 +7185,11 @@ function susWin() {
 }
 function susSub(id, btn) {
   document.querySelectorAll('#tab-suspicious .comp-subtab').forEach(b => b.classList.toggle('active', b === btn));
-  for (const p of ['repeat', 'keywords', 'stats']) document.getElementById('sus-pane-' + p).style.display = p === id ? '' : 'none';
+  for (const p of ['repeat', 'keywords', 'phone', 'stats']) document.getElementById('sus-pane-' + p).style.display = p === id ? '' : 'none';
 }
-// The window changed, or Refresh: every list that depends on it, and the Decided counts.
+// The window changed, or Refresh: every list that depends on it, the Decided counts, and any search already run.
 function susReload() {
-  return Promise.allSettled([susLoadRepeat(), susLoadCoached(), susLoadDecidedCounts(), susSearched ? susRunSearch() : null]);
+  return Promise.allSettled([susLoadRepeat(), susLoadCoached(), susLoadDecidedCounts(), susSearched ? susRunSearch() : null, susPhoneSearched ? susRunPhone() : null]);
 }
 
 // "Hide decided" (on by default). Rows hide on the next render (toggle, refresh), not while you
@@ -7166,7 +7198,7 @@ const susDecided = k => (susVerdicts[k] || []).length > 0;
 const susHideDecided = () => document.getElementById('sus-hidedec').classList.contains('active');
 const susHiddenNote = n => n > 0 && susHideDecided() ? `<div class="canoe-none sus-note">${n} decided ${n === 1 ? 'row is' : 'rows are'} hidden. Turn off "Hide decided", or use the Decided buttons, to see ${n === 1 ? 'it' : 'them'}.</div>` : '';
 function susPressed(btn) { const on = btn.classList.toggle('active'); btn.setAttribute('aria-pressed', String(on)); }
-function susToggleHide(btn) { susPressed(btn); susRenderRepeat(); susRenderKeywords(); }
+function susToggleHide(btn) { susPressed(btn); susRenderRepeat(); susRenderKeywords(); susRenderPhone(); }
 function susToggleCross(btn) { susPressed(btn); susLoadRepeat(); }
 
 const susFmtD = iso => iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -7190,7 +7222,7 @@ function susAgentOptions(id, ivrs) {
   sel.value = agents.some(([k]) => k === prev) ? prev : '';
 }
 
-// ── Verdict and Blocked in Canoe state: chips on rows, the step 3 strip, the tiles and counts ──
+// ── Verdict and Blocked in Canoe state: chips on rows, the step 3 strip, the why box, the tiles and counts ──
 function susMyVerdict(k) {
   const r = (susVerdicts[k] || []).find(x => x.decided_by === susMe());
   return r ? r.verdict : null;
@@ -7227,20 +7259,31 @@ function susVerdictHtml(k, callId) {
 }
 const susDecide = (k, callId, label) => susStep(3, label || 'Decide: coached caller?',
   `<div class="sus-verdict" data-susv="${esc(k || '')}" data-suscall="${esc(callId || '')}">${susVerdictHtml(k, callId)}</div>`);
+// The reason saved with the earliest verdict on the caller, if any (MK-201).
+const susEarliestReason = rows => (rows || []).filter(r => r.reason).sort((a, b) => String(a.decided_at || '').localeCompare(String(b.decided_at || '')))[0] || null;
+const susSavedWhy = k => susEarliestReason(susVerdicts[k]);
+// The why box: the saved reason once anyone has decided, else today's sentence (from the row's RPC).
+function susWhyBox(k) {
+  const f = susSavedWhy(k);
+  if (f) return `<div class="sus-why"><b>Why it was flagged</b> <span class="sus-saved">(saved when ${esc(f.decided_by)} decided ${SUS_VLABEL[f.verdict] || esc(f.verdict)} on ${esc(susFmtDay(f.reason_saved_at || f.decided_at))})</span><b>:</b> ${esc(f.reason)}</div>`;
+  return `<div class="sus-why"><b>Why it's here:</b> ${esc(susLiveWhy[k] || '')}</div>`;
+}
+const susWhy = k => `<span data-suswhy="${esc(k)}">${susWhyBox(k)}</span>`;
 function susRepaint(k) {
   document.querySelectorAll('#tab-suspicious [data-susv]').forEach(el => { if (el.dataset.susv === k) el.innerHTML = susVerdictHtml(k, el.dataset.suscall); });
   document.querySelectorAll('#tab-suspicious [data-suskeys]').forEach(el => { const ks = el.dataset.suskeys.split(','); if (ks.includes(k)) el.innerHTML = susChipsHtml(ks); });
   document.querySelectorAll('#tab-suspicious [data-susblock]').forEach(el => { if (el.dataset.susblock === k) el.innerHTML = susBlockedChip(k, true); });
+  document.querySelectorAll('#tab-suspicious [data-suswhy]').forEach(el => { if (el.dataset.suswhy === k) el.innerHTML = susWhyBox(k); });
   susStats();
   susDecidedSub();
 }
-// Loads the verdicts and the Canoe ticks for callers not fetched yet (callers are digits, safe in an in-list).
+// Loads the verdicts (with their saved reasons) and the Canoe ticks for callers not fetched yet (callers are digits, safe in an in-list).
 async function susFetchVerdicts(keys) {
   const fresh = [...new Set(keys)].filter(k => k && !(k in susVerdicts));
   for (let i = 0; i < fresh.length; i += 100) {
     const chunk = fresh.slice(i, i + 100);
     const [rows, blocks] = await Promise.all([
-      sbFetch(`coached_verdicts?caller=in.(${chunk.join(',')})&select=caller,decided_by,verdict`),
+      sbFetch(`coached_verdicts?caller=in.(${chunk.join(',')})&select=caller,decided_by,verdict,decided_at,reason,reason_saved_at`),
       sbFetch(`canoe_blocks?caller=in.(${chunk.join(',')})&select=caller,blocked_by,blocked_at`),
     ]);
     chunk.forEach(k => { susVerdicts[k] = []; susBlocks[k] = null; });
@@ -7250,18 +7293,20 @@ async function susFetchVerdicts(keys) {
 }
 function currentSusSource() {
   if (susDecidedView) return 'decided';
-  return ['repeat', 'keywords'].find(p => document.getElementById('sus-pane-' + p).style.display !== 'none') || null;
+  return ['repeat', 'keywords', 'phone'].find(p => document.getElementById('sus-pane-' + p).style.display !== 'none') || null;
 }
 async function susVote(k, verdict, callId) {
   const me = susMe();
   if (!me) { alert('Sign in to record a verdict.'); return; }
   const clear = susMyVerdict(k) === verdict;
+  let saved = null;
   try {
     if (clear) await sbFetch('rpc/coached_verdict_clear', { method: 'POST', body: JSON.stringify({ p_caller: k }) });
-    else await sbFetch('rpc/coached_verdict_set', { method: 'POST', body: JSON.stringify({ p_caller: k, p_verdict: verdict, p_source: currentSusSource(), p_call_id: callId || null }) });
+    else saved = await sbFetch('rpc/coached_verdict_set', { method: 'POST', body: JSON.stringify({ p_caller: k, p_verdict: verdict, p_source: currentSusSource(), p_call_id: callId || null }) });
   } catch (e) { console.warn('Suspicious verdict:', e.message); alert("The verdict didn't save. Check you're signed in and try again."); return; }
   const rows = (susVerdicts[k] || []).filter(r => r.decided_by !== me);
-  if (!clear) rows.push({ caller: k, decided_by: me, verdict });
+  // The saved row carries the reason as it stood; without one (an older RPC) the box falls back to the live sentence.
+  if (!clear) { const s = saved && typeof saved === 'object' ? saved : {}; rows.push({ caller: k, decided_by: me, verdict, decided_at: s.decided_at || new Date().toISOString(), reason: s.reason || null, reason_saved_at: s.reason_saved_at || null }); }
   susVerdicts[k] = rows;
   susRepaint(k);
   // The Decided counts, the coached caller stats and the export follow the verdicts.
@@ -7296,7 +7341,7 @@ async function susLoadDecidedCounts() {
   susStats();
 }
 
-// ── The shared row and its Listen → Read → Decide body ──
+// ── The shared rows and their Listen → Read → Decide bodies ──
 function susAudio(rec, aiRec) {
   const u = httpUrl(rec), v = httpUrl(aiRec);
   let h = u
@@ -7315,7 +7360,7 @@ function susMark(escaped, kws) {
   if (!list.length) return escaped;
   return escaped.replace(new RegExp(list.map(susReEsc).join('|'), 'gi'), m => `<mark>${m}</mark>`);
 }
-// A call row. o.decide = false leaves out step 3 (a repeat caller's calls share one Decide).
+// A call row. o.decide = false leaves out step 3 (a caller's calls share one Decide).
 // o.kws: the keywords to highlight in the transcript once it loads.
 function susCallRow(c, o) {
   const sev = o.sev || `<span class="sus-sev sus-sev-warm">${susDur(c.duration)}</span>`;
@@ -7382,26 +7427,35 @@ async function susLoadCalls(box, n) {
 function susMoreCalls(btn, n) { const box = btn.closest('[data-suscalls]'); if (box) { box.dataset.done = ''; susLoadCalls(box, n); } }
 function susOpenCalls(det) { const box = det.querySelector('[data-suscalls]'); if (box) susLoadCalls(box, parseInt(box.dataset.suscalls, 10)); }
 
-// "Why it's here" for a caller over its last 30 days, from a row with calls_30d, zips_30d,
-// verticals_30d, publishers_30d, payin_30d, payout_30d and margin_30d. b() wraps the bold parts and
-// e() escapes names: HTML on the page, plain text in the export.
-function susWhy30(r, days, b, e) {
-  const bits = [];
-  if (r.zips_30d.length > 1)       bits.push(`${b(r.zips_30d.length + ' different ZIPs')} (${e(r.zips_30d.join(', '))})`);
-  if (r.verticals_30d.length > 1)  bits.push(`${b(r.verticals_30d.length + ' verticals')} (${e(r.verticals_30d.join(', '))})`);
-  if (r.publishers_30d.length > 1) bits.push(`${b(r.publishers_30d.length + ' publishers')} (${e(r.publishers_30d.join(', '))})`);
-  return `This number had ${b(susPlural(r.calls_30d, 'connected call'))} in the last ${days} days${bits.length ? ' across ' + bits.join(', ') : ''}.`
-    + (r.flagged > 0 ? ` ${r.flagged} already ${r.flagged === 1 ? 'carries' : 'carry'} a compliance flag.` : '')
-    + ` Over the last 30 days its calls brought in ${b(susMoney(r.payin_30d))} from advertisers and cost ${b(susMoney(r.payout_30d))} in publisher payouts: a margin of ${b(susMoney(r.margin_30d))}.`;
+// One caller's row (MK-201), from a suspicious_caller_stats record: used by Repeat callers, Phone
+// numbers and the Decided lists. Counts are every connected call on record; the tail "N of those
+// calls in the last 30 days" shows only when some calls are older. o.sev, o.extra (after line 2) and
+// o.right (in place of the verdict chip) let the Decided lists dress it.
+function susCallerRow(s, o) {
+  o = o || {};
+  const k = s.caller, n = Number(s.calls) || 0, nz = Number(s.distinct_zips) || 0, ns = Number(s.distinct_states) || 0, recent = Number(s.calls_30d) || 0;
+  const verts = s.verticals || [], pubs = s.publishers || [];
+  susLiveWhy[k] = s.reason || '';
+  const sev = o.sev || `<span class="sus-sev ${nz > 1 ? 'sus-sev-hot' : 'sus-sev-warm'}">${nz > 1 ? nz + ' ZIPs' : n > 1 ? 'repeat' : susPlural(n, 'call')}</span>`;
+  const line2 = `<b>${susPlural(n, 'call')}</b> across <b>${susPlural(nz, 'ZIP')}</b> (${susPlural(ns, 'state')}), ${susPlural(verts.length, 'vertical')} and ${susPlural(pubs.length, 'publisher')}`
+    + (recent !== n ? ` · ${recent} of those calls in the last 30 days` : '') + (o.extra || '');
+  const margin = `<span class="sus-margin${Number(s.margin_30d) < 0 ? ' neg' : ''}" title="Last 30 days, every call from this number: ${esc(susMoney(s.payin_30d))} from advertisers minus ${esc(susMoney(s.payout_30d))} to publishers">${susMoney(s.margin_30d)} margin / 30d</span>`;
+  return `<details class="sus-row" ontoggle="if(this.open)susOpenCalls(this)">
+    <summary>
+      ${sev}
+      <div class="sus-line1"><span class="sus-who">${esc(s.called_from || k)}</span><span class="sus-ctx">${verts.map(esc).join(', ')}</span></div>
+      <div class="sus-line2">${line2}</div>
+      <div class="sus-right"><span class="sus-when">${s.last_call ? 'last ' + susFmtD(s.last_call) : 'no connected calls'}</span>${margin}${o.right || susVChip([k])}</div>
+    </summary>
+    <div class="sus-body">
+      ${susWhy(k)}
+      <div><div class="sus-steph">The calls: open each to listen and read</div>${susCallList(s.call_ids, n)}</div>
+      ${susDecide(k, (s.call_ids || [])[0], 'Decide once for this caller: coached caller?')}
+    </div>
+  </details>`;
 }
-const susWhyHtml = (r, days) => susWhy30(r, days, s => `<b>${s}</b>`, esc);
-const susWhyText = r => susWhy30(r, 30, s => s, s => s);
 
 // ── Sub-tab 1: repeat callers ──
-function susRepeatWhy(r, days) {
-  return susWhyHtml({ calls_30d: r.calls, zips_30d: r.zips, verticals_30d: r.verticals, publishers_30d: r.publishers, flagged: r.flagged,
-    payin_30d: r.payin_30d, payout_30d: r.payout_30d, margin_30d: r.margin_30d }, days);
-}
 async function susLoadRepeat() {
   const el = document.getElementById('sus-repeat');
   el.innerHTML = '<div class="comp-loading">Loading…</div>';
@@ -7419,31 +7473,14 @@ function susRenderRepeat() {
   const el = document.getElementById('sus-repeat');
   if (!Array.isArray(susRepeatRows)) return;
   const cross = document.getElementById('sus-cross').classList.contains('active');
-  const days = susWin().days;
   const total = susRepeatRows[0] ? susRepeatRows[0].total : 0;
   const shown = susRepeatRows.filter(r => !susHideDecided() || !susDecided(r.caller));
   susCt('sus-ct-repeat', total);
   susStats();
-  const capped = total > susRepeatRows.length ? `<div class="canoe-none sus-note">Showing the ${susRepeatRows.length} strongest of ${total} numbers (most ZIPs first, then most calls).</div>` : '';
+  const capped = total > susRepeatRows.length ? `<div class="canoe-none sus-note">Showing the ${susRepeatRows.length} strongest of ${total} numbers (most ZIPs first, then most calls, then the highest margin).</div>` : '';
   const note = capped + susHiddenNote(susRepeatRows.length - shown.length);
   if (!shown.length) { el.innerHTML = note || `<div class="canoe-none">No ${cross ? 'cross-ZIP/vertical/publisher ' : ''}repeat callers in this window.</div>`; return; }
-  el.innerHTML = note + shown.map(r => {
-    const line2 = `<b>${r.calls} calls</b> across <b>${r.distinct_zips} ZIP${r.distinct_zips === 1 ? '' : 's'}</b>, ${r.distinct_verticals} vertical${r.distinct_verticals === 1 ? '' : 's'} and ${r.distinct_publishers} publisher${r.distinct_publishers === 1 ? '' : 's'}`;
-    const margin = `<span class="sus-margin${Number(r.margin_30d) < 0 ? ' neg' : ''}" title="Last 30 days, every call from this number: ${esc(susMoney(r.payin_30d))} from advertisers minus ${esc(susMoney(r.payout_30d))} to publishers">${susMoney(r.margin_30d)} margin / 30d</span>`;
-    return `<details class="sus-row" ontoggle="if(this.open)susOpenCalls(this)">
-      <summary>
-        <span class="sus-sev ${r.distinct_zips > 1 ? 'sus-sev-hot' : 'sus-sev-warm'}">${r.distinct_zips > 1 ? r.distinct_zips + ' ZIPs' : 'repeat'}</span>
-        <div class="sus-line1"><span class="sus-who">${esc(r.called_from)}</span><span class="sus-ctx">${esc(r.verticals.join(', '))}</span></div>
-        <div class="sus-line2">${line2}</div>
-        <div class="sus-right"><span class="sus-when">last ${susFmtD(r.last_call)}</span>${margin}${susVChip([r.caller])}</div>
-      </summary>
-      <div class="sus-body">
-        <div class="sus-why"><b>Why it's here:</b> ${susRepeatWhy(r, days)}</div>
-        <div><div class="sus-steph">The calls: open each to listen and read</div>${susCallList(r.call_ids, r.calls)}</div>
-        ${susDecide(r.caller, r.call_ids[0], 'Decide once for this caller: coached caller?')}
-      </div>
-    </details>`;
-  }).join('');
+  el.innerHTML = note + shown.map(r => susCallerRow(r)).join('');
 }
 
 // ── Sub-tab 2: transcript keywords (MK-199) ──
@@ -7500,7 +7537,43 @@ function susRenderKeywords() {
   })).join('');
 }
 
-// ── Sub-tab 3: coached caller stats (MK-199) ──
+// ── Sub-tab 3: phone numbers (MK-201) ──
+// The digits go to suspicious_phone_search in a POST body: never in a URL, the console or an error
+// message, and nothing is logged. Results are caller rows over every connected call on record.
+const susDigits = t => String(t || '').replace(/\D/g, '');
+const SUS_PH_LABEL = { ends: 'end with', starts: 'start with', contains: 'contain', exact: 'are exactly' };
+function susPhoneModeChanged() { if (susPhoneSearched) susRunPhone(); }
+function susClearPhone() { document.getElementById('sus-ph-q').value = ''; document.getElementById('sus-ph-mode').value = 'ends'; susPhoneSearched = false; susPhoneRows = null; susRenderPhone(); }
+async function susRunPhone() {
+  const el = document.getElementById('sus-phone'), q = susDigits(document.getElementById('sus-ph-q').value), mode = document.getElementById('sus-ph-mode').value;
+  susPhoneSearched = true;
+  if (q.length < 3) { susPhoneRows = null; susRenderPhone(); return; }
+  el.innerHTML = '<div class="comp-loading">Searching…</div>';
+  susCt('sus-ct-phone', null);
+  try {
+    const rows = await sbFetch('rpc/suspicious_phone_search', { method: 'POST', body: JSON.stringify({ p_mode: mode, p_digits: q }) }) || [];
+    await susFetchVerdicts(rows.map(r => r.caller));
+    susPhoneRows = rows;
+    susRenderPhone();
+  } catch (e) { susPhoneRows = false; susCt('sus-ct-phone', null); el.innerHTML = loadErrorHtml('the phone number search', 'susRunPhone()'); }   // no error text: it could carry the digits
+}
+function susRenderPhone() {
+  const el = document.getElementById('sus-phone'), q = susDigits(document.getElementById('sus-ph-q').value), mode = document.getElementById('sus-ph-mode').value;
+  if (!susPhoneSearched || q.length < 3) {
+    susCt('sus-ct-phone', null);
+    el.innerHTML = `<div class="canoe-none">${susPhoneSearched ? 'Type at least 3 digits, then press Search.' : 'Type the digits to look for and press Search.'}</div>`;
+    return;
+  }
+  if (!Array.isArray(susPhoneRows)) return;
+  const total = susPhoneRows[0] ? susPhoneRows[0].total : 0;
+  const shown = susPhoneRows.filter(r => !susHideDecided() || !susDecided(r.caller));
+  susCt('sus-ct-phone', total);
+  const head = `<div class="canoe-none sus-note">${susPlural(total, 'number')} ${SUS_PH_LABEL[mode] || 'match'} <b>${esc(q)}</b>, across every connected call on record.</div>`;
+  const capped = total > susPhoneRows.length ? `<div class="canoe-none sus-note">Showing the first ${susPhoneRows.length} (most ZIPs, then most calls, then the highest margin). Add digits to narrow it.</div>` : '';
+  el.innerHTML = head + capped + susHiddenNote(susPhoneRows.length - shown.length) + (shown.map(r => susCallerRow(r)).join('') || (total ? '' : '<div class="canoe-none">No numbers match.</div>'));
+}
+
+// ── Sub-tab 4: coached caller stats (MK-199) ──
 // Every call of every caller anyone marked Agree, loaded once (and again after a verdict changes);
 // the connected ones inside the window are tallied by vertical and by publisher.
 async function susLoadCoached() {
@@ -7541,6 +7614,8 @@ function susShowDecided(v) {
   if (susDecidedView) susLoadDecided(); else susDecidedRows = null;
 }
 const susDecTitle = v => v === 'coached' ? 'coached call' : 'unknown';
+// A Decided row's verdicts (the RPC's json) in the verdict cache's shape.
+const susVerdictRows = r => (r.verdicts || []).map(x => ({ caller: r.caller, decided_by: x.by, verdict: x.verdict, decided_at: x.at, reason: x.reason || null, reason_saved_at: x.reason_saved_at || null }));
 function susDecidedSub() {
   if (!susDecidedView || !Array.isArray(susDecidedRows)) return;
   const n = susDecidedRows.length, nb = susDecidedRows.filter(r => susBlocks[r.caller]).length;
@@ -7557,9 +7632,9 @@ async function susLoadDecided() {
   try {
     const rows = await sbFetch('rpc/suspicious_decided_callers', { method: 'POST', body: JSON.stringify({ p_verdict: v }) }) || [];
     if (susDecidedView !== v) return;   // the user moved on while it loaded
-    // The RPC carries every verdict and the tick: fill the caches from it, so the chips and step 3 agree.
+    // The RPC carries every verdict (with its saved reason) and the tick: fill the caches from it, so the chips, the why box and step 3 agree.
     rows.forEach(r => {
-      susVerdicts[r.caller] = (r.verdicts || []).map(x => ({ caller: r.caller, decided_by: x.by, verdict: x.verdict }));
+      susVerdicts[r.caller] = susVerdictRows(r);
       susBlocks[r.caller] = r.blocked_by ? { caller: r.caller, blocked_by: r.blocked_by, blocked_at: r.blocked_at } : null;
     });
     susDecidedRows = rows;
@@ -7574,29 +7649,19 @@ function susRenderDecided() {
   susDecidedSub();
   document.getElementById('sus-export').style.display = v === 'coached' && susDecidedRows.length ? '' : 'none';
   if (!susDecidedRows.length) { el.innerHTML = `<div class="canoe-none">No callers marked ${v === 'coached' ? 'as a coached call' : 'Unknown'} yet.</div>`; return; }
-  el.innerHTML = susDecidedRows.map(r => {
-    const who = (r.verdicts || []).map(x => `${esc(x.by)}: ${SUS_VLABEL[x.verdict] || esc(x.verdict)} (${esc(susFmtDay(x.at))})`).join(', ');
-    return `<details class="sus-row" ontoggle="if(this.open)susOpenCalls(this)">
-      <summary>
-        <span class="sus-sev ${v === 'coached' ? 'sus-sev-hot' : 'sus-sev-warm'}">${v === 'coached' ? 'coached' : 'unknown'}</span>
-        <div class="sus-line1"><span class="sus-who">${esc(r.called_from || r.caller)}</span><span class="sus-ctx">${esc((r.verticals || []).join(', '))}</span></div>
-        <div class="sus-line2"><b>${susPlural(r.calls, 'call')}</b> · ${who}</div>
-        <div class="sus-right"><span class="sus-when">${r.last_call ? 'last ' + susFmtD(r.last_call) : 'no synced calls'}</span><span data-susblock="${esc(r.caller)}">${susBlockedChip(r.caller, true)}</span></div>
-      </summary>
-      <div class="sus-body">
-        ${v === 'coached' ? `<div class="sus-why"><b>Why it's here:</b> ${susWhyHtml(r, 30)}</div>` : ''}
-        <div><div class="sus-steph">The calls: open each to listen and read</div>${susCallList(r.call_ids, r.calls)}</div>
-        ${susDecide(r.caller, (r.call_ids || [])[0], 'Decide once for this caller: coached caller?')}
-      </div>
-    </details>`;
-  }).join('');
+  el.innerHTML = susDecidedRows.map(r => susCallerRow(r, {
+    sev: `<span class="sus-sev ${v === 'coached' ? 'sus-sev-hot' : 'sus-sev-warm'}">${v === 'coached' ? 'coached' : 'unknown'}</span>`,
+    extra: ' · ' + (r.verdicts || []).map(x => `${esc(x.by)}: ${SUS_VLABEL[x.verdict] || esc(x.verdict)} (${esc(susFmtDay(x.at))})`).join(', '),
+    right: `<span data-susblock="${esc(r.caller)}">${susBlockedChip(r.caller, true)}</span>`,
+  })).join('');
 }
 
-// ── Export CSV (MK-199): the Coached call list, one row per call, built here and saved locally ──
+// ── Export CSV (MK-199, MK-201): the Coached call list, one row per call, built here and saved locally ──
 // Everything comes from what the page already holds (suspicious_decided_callers for the caller,
 // suspicious_coached_calls for its calls); no transcript, no recording link, nothing stored.
 // Every cell is quoted; one that starts with = + - @ or a tab/CR gets a leading apostrophe so
-// Excel cannot run it as a formula. The caller is its digits key (no + sign).
+// Excel cannot run it as a formula. The caller is its digits key (no + sign). why_its_here is the
+// reason saved with the earliest verdict (every coached caller has one); reason_saved_on says when.
 function susCsvCell(v) {
   let t = String(v == null ? '' : v);
   if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
@@ -7608,7 +7673,7 @@ function susStamp(iso) {
   const d = new Date(iso), p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-const SUS_CSV_HEAD = ['caller_number', 'why_its_here', 'verdicts', 'blocked_in_canoe', 'blocked_by', 'blocked_on',
+const SUS_CSV_HEAD = ['caller_number', 'why_its_here', 'reason_saved_on', 'total_calls', 'total_zips', 'states', 'verdicts', 'blocked_in_canoe', 'blocked_by', 'blocked_on',
   'caller_payin_30d', 'caller_payout_30d', 'caller_margin_30d', 'call_id', 'call_date_time', 'agent', 'vertical', 'publisher',
   'advertiser', 'zip', 'duration_seconds', 'outcome', 'ai_summary'];
 // The rows: every coached caller (from the Decided list) and every one of its calls (from the stats
@@ -7619,12 +7684,14 @@ function susCsv(callers, calls) {
   calls.forEach(c => { if (!byCaller.has(c.caller)) byCaller.set(c.caller, []); byCaller.get(c.caller).push(c); });
   const rows = [];
   callers.forEach(r => {
-    const why = susWhyText(r);
+    const f = susEarliestReason(susVerdictRows(r));
+    const why = f ? f.reason : (r.reason || ''), savedOn = f ? susStamp(f.reason_saved_at || f.decided_at) : '';
     const verdicts = (r.verdicts || []).map(x => `${x.by}: ${SUS_VLABEL[x.verdict] || x.verdict} (${susStamp(x.at)})`).join('; ');
     const b = r.blocked_by ? [ 'yes', r.blocked_by, susStamp(r.blocked_at) ] : [ 'no', '', '' ];
     const money = [Number(r.payin_30d) || 0, Number(r.payout_30d) || 0, Number(r.margin_30d) || 0];
     (byCaller.get(r.caller) || []).slice().sort((a, b2) => (b2.created_at || '').localeCompare(a.created_at || '')).forEach(c => rows.push([
-      r.caller, why, verdicts, ...b, ...money, c.id, susStamp(c.created_at), susAgentName(c.ivr_name) || c.agent_key || '',
+      r.caller, why, savedOn, Number(r.calls) || 0, Number(r.distinct_zips) || 0, (r.states || []).join(' '), verdicts, ...b, ...money,
+      c.id, susStamp(c.created_at), susAgentName(c.ivr_name) || c.agent_key || '',
       c.vertical_name, c.publisher_name, c.advertiser_name, c.zip, c.duration, c.our_outcome, c.our_summary,
     ]));
   });
