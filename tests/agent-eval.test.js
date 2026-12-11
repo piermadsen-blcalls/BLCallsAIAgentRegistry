@@ -11,7 +11,7 @@ process.env.GEMINI_API_KEY = 'gem-key';
 
 // Fresh module per env (the scorer reads its env once, at load).
 function load(env = {}) {
-  for (const k of ['DRY_RUN', 'TEST_CALL_IDS', 'BATCH_SIZE', 'BACKFILL_DAYS', 'THINKING_LEVEL']) delete process.env[k];
+  for (const k of ['DRY_RUN', 'TEST_CALL_IDS', 'BATCH_SIZE', 'BACKFILL_DAYS', 'THINKING_LEVEL', 'PAID_BACKFILL_DAYS']) delete process.env[k];
   Object.assign(process.env, env);
   delete require.cache[require.resolve('../scripts/agent_eval.js')];
   return require('../scripts/agent_eval.js');
@@ -83,7 +83,7 @@ test('replies are validated: unknown enums fall back, unknown flags drop, "None"
   assert.deepEqual(row.eval.rules, [{ rule: 'Caller age', asked: false, answer: 'ambiguous' }]);
   assert.equal(row.eval.evidence.length, 3);
   assert.equal(row.verdict, 'major');
-  assert.equal(row.prompt_version, 'agent-v1.1');
+  assert.equal(row.prompt_version, 'agent-v1.2');
   assert.equal(row.call_at, A1.created_at);
   assert.deepEqual([row.input_tokens, row.output_tokens], [2300, 410]);
 });
@@ -135,7 +135,7 @@ test('request body: JSON mode, low thinking budget, the approved prompt', () => 
 });
 
 // Fake Supabase + Gemini. Records every request.
-function stubFetch({ pending = [], inFlight = [], jobs = [], calls = [], batch = null, generate = null } = {}) {
+function stubFetch({ pending = [], inFlight = [], jobs = [], calls = [], batch = null, generate = null, paidPending = [] } = {}) {
   const log = [];
   global.fetch = async (url, opts = {}) => {
     const method = opts.method || 'GET';
@@ -144,6 +144,7 @@ function stubFetch({ pending = [], inFlight = [], jobs = [], calls = [], batch =
     if (url.includes('/rest/v1/agents?')) return ok(AGENTS);
     if (url.includes('/rest/v1/agent_ivr_aliases?')) return ok(ALIASES);
     if (url.endsWith('/rpc/agent_eval_pending')) return ok(pending);
+    if (url.includes('/agent_call_evals?select=call_id,verdict&paid_to_call=is.null')) return ok(paidPending);
     if (url.includes('/agent_eval_jobs?status=in.(submitted,processing)&select=call_ids')) return ok(inFlight.map(ids => ({ call_ids: ids })));
     if (url.includes('/agent_eval_jobs?status=in.(submitted,processing)&order=')) return ok(jobs);
     if (url.includes('/rest/v1/canoe_calls?id=in.')) return ok(calls);
@@ -175,7 +176,7 @@ test('submit: silent calls are written as no_conversation, in-flight calls skipp
 
   const job = log.find(r => r.method === 'POST' && r.url.endsWith('/rest/v1/agent_eval_jobs'));
   assert.deepEqual(job.body.call_ids, [PEST.id, A1.id]);
-  assert.equal(job.body.prompt_version, 'agent-v1.1');
+  assert.equal(job.body.prompt_version, 'agent-v1.2');
 
   for (const w of writes(log)) assert.match(w.url, /\/rest\/v1\/(agent_call_evals|agent_eval_jobs)\b/, `unexpected write: ${w.method} ${w.url}`);
 });
@@ -249,4 +250,146 @@ test('ingest: a running job is marked processing; a failed job leaves its calls 
   assert.equal(w.length, 1);
   assert.equal(w[0].body.status, 'expired');
   assert.ok(!log.some(r => r.url.includes('/agent_call_evals')), 'no eval rows for an expired job');
+});
+
+// ── MK-208: the "are you being paid to call" question ──────────────────────────────────────────
+const PAID_Q = 'Are you being paid to place this call?';
+const paidRow = (paid_call, call = A1) => ae.buildAgentEvalRow(call, reply({ paid_call }), { rulesRegistered: true, model: 'm', usage: null });
+
+test('paid question: the block is validated, the first clear reply counts, and the flag follows the Sent column', () => {
+  const yesNotSent = paidRow({ asked: true, question: PAID_Q, answer: 'yes', taken_back: false, quote: 'Yeah, they give me a gift card after.' }, { ...A1, connect_duration: 0 });
+  assert.deepEqual([yesNotSent.paid_to_call, yesNotSent.paid_taken_back, yesNotSent.paid_flag], ['yes', false, 'ended']);
+  assert.equal(yesNotSent.paid_quote, 'Yeah, they give me a gift card after.');
+  assert.equal(yesNotSent.paid_question, PAID_Q);
+  assert.deepEqual(yesNotSent.eval.paid_call, { asked: true, question: PAID_Q, answer: 'yes', taken_back: false, quote: 'Yeah, they give me a gift card after.' }, 'the block is kept in eval');
+
+  const yesSent = paidRow({ asked: true, question: PAID_Q, answer: 'yes', taken_back: true, quote: 'Yes I am.' }, { ...A1, connect_duration: 142 });
+  assert.deepEqual([yesSent.paid_to_call, yesSent.paid_taken_back, yesSent.paid_flag], ['yes', true, 'not_ended'], 'a yes taken back still counts, and transferred = not ended');
+
+  const no = paidRow({ asked: true, question: PAID_Q, answer: 'no', taken_back: false, quote: 'No, I have a leak.' }, { ...A1, connect_duration: 142 });
+  assert.deepEqual([no.paid_to_call, no.paid_quote, no.paid_flag], ['no', null, null], 'no quote on a no, no flag');
+
+  const unclear = paidRow({ asked: true, question: PAID_Q, answer: 'unclear', taken_back: true, quote: 'Sorry, what?' });
+  assert.deepEqual([unclear.paid_to_call, unclear.paid_taken_back, unclear.paid_quote, unclear.paid_flag], ['unclear', false, 'Sorry, what?', null], 'taken back needs a clear yes or no');
+
+  const notAsked = paidRow({ asked: false, question: PAID_Q, answer: 'yes', quote: 'yes' });
+  assert.deepEqual([notAsked.paid_to_call, notAsked.paid_question, notAsked.paid_quote, notAsked.paid_flag], ['not_asked', null, null, null], 'asked:false wins over the answer');
+
+  const junk = paidRow({ asked: true, answer: 'Maybe?', taken_back: 'yes', quote: 42 });
+  assert.deepEqual([junk.paid_to_call, junk.paid_taken_back, junk.paid_quote], ['unclear', false, null], 'an unknown answer reads as unclear');
+
+  const missing = paidRow(undefined);
+  assert.deepEqual([missing.paid_to_call, missing.paid_taken_back, missing.paid_quote, missing.paid_question, missing.paid_flag], [null, null, null, null, null], 'no block = not read (the back-fill picks it up)');
+  assert.equal(missing.eval.paid_call, null);
+
+  assert.equal(ae.paidFlagOf('yes', undefined), 'ended', 'no duration known = not transferred');
+  assert.equal(ae.paidFlagOf('yes', '35'), 'not_ended');
+  assert.equal(ae.paidFlagOf('no', 35), null);
+});
+
+test('paid question: silent calls are not_asked without the model; the prompt carries the rules once, in both prompts', () => {
+  const row = ae.noConversationRow(SILENT, false);
+  assert.deepEqual([row.paid_to_call, row.paid_taken_back, row.paid_flag], ['not_asked', false, null]);
+  assert.equal(ae.AGENT_PROMPT_VERSION, 'agent-v1.2');
+  assert.match(ae.AGENT_PROMPT, /\n19\. paid_call: the "are you being paid to call" question\./);
+  assert.ok(ae.AGENT_PROMPT.includes(ae.PAID_RULES) && ae.PAID_PROMPT.includes(ae.PAID_RULES), 'same rules text in both');
+  assert.match(ae.PAID_RULES, /The first clear reply counts even if the caller later changes it/);
+  assert.match(ae.PAID_RULES, /read those lines as one question/, 'talk-over rule');
+  assert.match(ae.AGENT_PROMPT, /"paid_call": \{ "asked": true/, 'in the JSON template');
+  assert.doesNotMatch(ae.AGENT_PROMPT + ae.PAID_PROMPT, /—/, 'no em dashes');
+  assert.equal(ae.PAID_PROMPT_VERSION, 'paid-v1');
+  const body = ae.paidRequestBody(ae.buildPaidMessage(PEST, { name: 'Pest Pro' }));
+  assert.equal(body.systemInstruction.parts[0].text, ae.PAID_PROMPT);
+  assert.match(body.contents[0].parts[0].text, /^Agent: Pest Pro\n\nTranscript:\nbot:Hey, thanks for calling/);
+  assert.equal(body.generationConfig.responseMimeType, 'application/json');
+});
+
+test('paid back-fill submit: graded rows without an answer, not_asked written for silent ones, the rest in paid-v1 jobs', async () => {
+  const m = load({ PAID_BACKFILL_DAYS: '30', BATCH_SIZE: '40' });
+  const log = stubFetch({
+    paidPending: [{ call_id: A1.id, verdict: 'major' }, { call_id: SILENT.id, verdict: 'no_conversation' }, { call_id: PEST.id, verdict: 'good' }, { call_id: A5.id, verdict: 'good' }],
+    inFlight: [[A5.id]], calls: [A1, PEST],
+  });
+  await m.runSubmit();
+  const q = log.find(r => r.url.includes('/agent_call_evals?select=call_id,verdict&paid_to_call=is.null'));
+  assert.ok(q, 'reads the graded rows without an answer');
+  assert.match(q.url, /&order=call_at\.desc&limit=40$/);
+  const since = decodeURIComponent(q.url.match(/call_at=gte\.([^&]+)/)[1]);
+  assert.ok(Math.abs(Date.parse(since) - (Date.now() - 30 * 86400000)) < 60000, 'since = now - PAID_BACKFILL_DAYS');
+  assert.ok(!log.some(r => r.url.endsWith('/rpc/agent_eval_pending')), 'the normal queue is not touched');
+
+  const patches = log.filter(r => r.method === 'PATCH' && r.url.includes('/agent_call_evals?call_id=in.('));
+  assert.equal(patches.length, 1);
+  assert.ok(patches[0].url.endsWith(`call_id=in.(${SILENT.id})`));
+  assert.deepEqual(patches[0].body, { paid_to_call: 'not_asked', paid_taken_back: false, paid_quote: null, paid_question: null, paid_flag: null });
+
+  const submit = log.filter(r => r.url.includes(':batchGenerateContent'));
+  assert.equal(submit.length, 1);
+  const reqs = submit[0].body.batch.inputConfig.requests.requests;
+  assert.deepEqual(reqs.map(x => x.metadata.key), [A1.id, PEST.id], 'in-flight A5 skipped, silent call code-decided');
+  assert.equal(reqs[0].request.systemInstruction.parts[0].text, m.PAID_PROMPT, 'the short prompt');
+  assert.equal(submit[0].body.batch.displayName.slice(0, 13), 'blcalls-paid-');
+  const job = log.find(r => r.method === 'POST' && r.url.endsWith('/rest/v1/agent_eval_jobs'));
+  assert.equal(job.body.prompt_version, 'paid-v1');
+  assert.deepEqual(job.body.call_ids, [A1.id, PEST.id]);
+  for (const w of writes(log)) assert.match(w.url, /\/rest\/v1\/(agent_call_evals|agent_eval_jobs)\b/, `unexpected write: ${w.method} ${w.url}`);
+});
+
+test('paid back-fill: off by default, and the dry run writes nothing', async () => {
+  const m = load({ BATCH_SIZE: '50' });
+  let log = stubFetch({ pending: [], paidPending: [{ call_id: A1.id, verdict: 'good' }] });
+  await m.runSubmit();
+  assert.ok(log.some(r => r.url.endsWith('/rpc/agent_eval_pending')) && !log.some(r => r.url.includes('paid_to_call=is.null')), 'the nightly queue as before');
+
+  const dry = load({ PAID_BACKFILL_DAYS: '30', DRY_RUN: 'true' });
+  const generate = { candidates: [{ content: { parts: [{ text: JSON.stringify({ paid_call: { asked: true, question: PAID_Q, answer: 'yes', taken_back: false, quote: 'Yep.' } }) }] } }],
+    usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 40 } };
+  log = stubFetch({ paidPending: [{ call_id: A1.id, verdict: 'good' }, { call_id: SILENT.id, verdict: 'no_conversation' }], calls: [{ ...A1, connect_duration: 90 }], generate });
+  const out = [];
+  const orig = console.log; console.log = (...a) => out.push(a.join(' '));
+  try { await dry.runSubmit(); } finally { console.log = orig; }
+  assert.deepEqual(writes(log), [], 'no writes in a dry run');
+  assert.ok(out.some(l => l.includes(`${A1.id}`) && l.includes('paid yes -> flag not_ended') && l.includes('500/40')), out.join('\n'));
+  assert.ok(out.some(l => l.includes(`${SILENT.id}: paid not_asked`)));
+});
+
+test('paid back-fill ingest: a paid-v1 job updates the five paid columns only; a bad reply leaves the row for next time', async () => {
+  const m = load();
+  const job = { id: 'p1', job_name: 'batches/paid-1', model: 'gemini-test', prompt_version: 'paid-v1', status: 'processing', call_ids: [A1.id, PEST.id, A5.id] };
+  const item = (key, paid_call, usage) => ({ metadata: { key }, response: { candidates: [{ content: { parts: [{ text: JSON.stringify({ paid_call }) }] } }], usageMetadata: usage } });
+  const batch = { metadata: { state: 'BATCH_STATE_SUCCEEDED' }, response: { inlinedResponses: { inlinedResponses: [
+    item(A1.id, { asked: true, question: PAID_Q, answer: 'yes', taken_back: false, quote: 'Yes.' }, { promptTokenCount: 400, candidatesTokenCount: 30 }),
+    item(PEST.id, { asked: false, answer: 'not_asked' }, { promptTokenCount: 380, candidatesTokenCount: 20 }),
+    { metadata: { key: A5.id }, response: { candidates: [{ content: { parts: [{ text: 'not json {' }] } }] } },
+  ] } } };
+  const log = stubFetch({ jobs: [job], calls: [{ id: A1.id, connect_duration: 0 }, { id: PEST.id, connect_duration: 60 }, { id: A5.id, connect_duration: 0 }], batch });
+  const orig = console.error; console.error = () => {};
+  try { await m.runIngest(); } finally { console.error = orig; }
+
+  const patches = log.filter(r => r.method === 'PATCH' && r.url.includes('/agent_call_evals?call_id=in.('));
+  const byId = Object.fromEntries(patches.map(p => [p.url.match(/in\.\(([^)]+)\)/)[1], p.body]));
+  assert.deepEqual(byId[A1.id], { paid_to_call: 'yes', paid_taken_back: false, paid_quote: 'Yes.', paid_question: PAID_Q, paid_flag: 'ended' });
+  assert.deepEqual(byId[PEST.id], { paid_to_call: 'not_asked', paid_taken_back: false, paid_quote: null, paid_question: null, paid_flag: null });
+  assert.equal(byId[A5.id], undefined, 'the unparsable reply is not written');
+  for (const p of patches) for (const k of Object.keys(p.body)) assert.match(k, /^paid_/, 'only paid columns move');
+  assert.ok(!log.some(r => r.method === 'POST' && r.url.includes('/agent_call_evals')), 'no upsert of whole rows');
+
+  const done = log.find(r => r.method === 'PATCH' && r.url.includes('/agent_eval_jobs?id=eq.p1'));
+  assert.equal(done.body.status, 'completed');
+  assert.equal(done.body.error, '1 item error(s)');
+  assert.equal(done.body.input_tokens, 780);
+  for (const w of writes(log)) assert.match(w.url, /\/rest\/v1\/(agent_call_evals|agent_eval_jobs)\b/, `unexpected write: ${w.method} ${w.url}`);
+});
+
+test('ingest: a full-grade job still writes whole rows, now with the paid columns and connect_duration read back', async () => {
+  const m = load();
+  const job = { id: 'j9', job_name: 'batches/agent-9', model: 'gemini-test', prompt_version: 'agent-v1.2', status: 'processing', call_ids: [A1.id] };
+  const batch = { metadata: { state: 'BATCH_STATE_SUCCEEDED' }, response: { inlinedResponses: { inlinedResponses: [
+    { metadata: { key: A1.id }, response: { candidates: [{ content: { parts: [{ text: JSON.stringify(reply({ paid_call: { asked: true, question: PAID_Q, answer: 'yes', quote: 'Yes.' } })) }] } }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 } } },
+  ] } } };
+  const log = stubFetch({ jobs: [job], calls: [{ ...A1, connect_duration: 77 }], batch });
+  await m.runIngest();
+  assert.ok(log.some(r => r.url.includes('/canoe_calls?id=in.') && r.url.includes('select=id,ivr_name,created_at,connect_duration')), 'the ingest reads connect_duration');
+  const up = log.find(r => r.method === 'POST' && r.url.includes('/agent_call_evals?on_conflict=call_id'));
+  assert.deepEqual([up.body[0].paid_to_call, up.body[0].paid_flag, up.body[0].verdict], ['yes', 'not_ended', 'good']);
 });

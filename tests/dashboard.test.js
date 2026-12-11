@@ -26,7 +26,7 @@ const SCORES_TIERS_SRC = 'var SCORES_TIERS = ' + html.match(/const SCORES_TIERS 
 // The page constants the trend picker reads.
 const CONSTANTS_SRC = ['QUALIFIED_OUTCOMES', 'REVIEW_OUTCOMES', 'CALLS_FLAG_TYPES'].map(n => `var ${n} = ` + html.match(new RegExp(`const ${n} = (\\[[^\\]]*\\]);`))[1]).join(';\n')
   + ';\nvar CR_OUTCOME_GROUPS = ' + html.match(/const CR_OUTCOME_GROUPS = (\[[\s\S]*?\n\]);/)[1]
-  + ";\nvar HIGH_FLAGS = ['outbound_dial', 'facebook_marketplace', 'coached_call', 'suspicious_call'];";
+  + ";\nvar HIGH_FLAGS = ['outbound_dial', 'facebook_marketplace', 'coached_call', 'suspicious_call', 'paid_admission_not_ended'];";
 
 function fakeEl(id) {
   const set = new Set();
@@ -347,7 +347,7 @@ test('trend picker: qualified (with tier lines), outcome groups by weight sign, 
   assert.deepEqual(q('group:pub_neg').args, { outcomes: ['misrouted'] });
   assert.deepEqual(q('outcome:sale'), { label: 'sale', phrase: 'with the outcome sale', rpc: 'dashboard_trend', args: { outcomes: ['sale'] } });
   assert.deepEqual(q('flag:any'), { label: 'any flag', phrase: 'with any flag', rpc: 'dashboard_flag_trend', args: { flags: null, include_suspicious: false } });
-  assert.deepEqual(q('flag:high').args, { flags: ['outbound_dial', 'facebook_marketplace', 'coached_call'], include_suspicious: true }, 'suspicious_call is a column');
+  assert.deepEqual(q('flag:high').args, { flags: ['outbound_dial', 'facebook_marketplace', 'coached_call', 'paid_admission_not_ended'], include_suspicious: true }, 'suspicious_call is a column');
   assert.deepEqual(q('flag:suspicious_call').args, { flags: [], include_suspicious: true });
   assert.deepEqual(q('flag:geo_mismatch'), { label: 'geo mismatch flag', phrase: 'with the geo mismatch flag', rpc: 'dashboard_flag_trend', args: { flags: ['geo_mismatch'], include_suspicious: false } });
   const opts = ctx.dashTrendOptions();

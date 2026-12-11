@@ -48,6 +48,7 @@ const RPCS = [
   ['suspicious_decided_callers', 'p_verdict=coached'], ['suspicious_coached_calls', ''],
   ['suspicious_phone_search', 'p_mode=ends&p_digits=000'], ['suspicious_caller_stats', 'callers=%7B%7D'],   // 072
   ['suspicious_caller_reason', 'p_caller=zz'],
+  ['paid_flag_of', 'p_paid=yes&p_connect=0'], ['paid_admission_sync_flags', 'p_call_id=zz&p_paid_flag=ended'],   // 075 (MK-208)
 ];
 
 // PASS = no access (401/403), or a table/RPC that doesn't exist (404). A 200 is only a PASS for a

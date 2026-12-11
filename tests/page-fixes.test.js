@@ -66,7 +66,7 @@ function callsCtx(over = {}) {
     crDrpPickStart: '2026-11-02', crDrpPickEnd: '2026-11-08', crSortCol: 'created_at', crSortDir: -1, crLinkScope: over.linkScope || null,
     DASH_TZ: 'America/Denver', dashSel: { vertical: new Set(), publisher: new Set(over.publishers || []), advertiser: new Set(over.advertisers || []) },
     AGENTS: over.AGENTS || [], aliasesForAgent: ivr => (over.aliases || {})[ivr] || [],
-    crOutcomeGroupMembers: () => [], crSelectedVerticals: () => over.verticals || [],
+    crOutcomeGroupMembers: () => [], crSelectedVerticals: () => over.verticals || [], paEmbed: () => '',   // MK-208 eval embed: its own test
     document: { getElementById: id => ({ value: values[id] ?? '', classList: { contains: () => false } }) },
   }, ['function dashAddDays(', 'function dashMtMidnight(', 'function dashMtRange(', 'function pgQuote(', 'function crSearchFilter(', 'function crBuildFilters(', 'function crBuildQuery('],
   ['crBuildFilters', 'crBuildQuery', 'dashMtRange']);

@@ -35,8 +35,9 @@ const plain = v => JSON.parse(JSON.stringify(v));   // copy out of the vm realm
 
 test('tiers match Option A, and the page and the digest use the same map', () => {
   const ctx = load({}, ['function esc('], ['flagSeverity', 'HIGH_FLAGS', 'FLAG_SEVERITY']);
-  const tiers = { high: ['outbound_dial', 'facebook_marketplace', 'coached_call', 'suspicious_call'],
-    medium: ['duplicate_caller', 'wrong_business', 'angry_caller'], info: ['geo_mismatch', 'quoted_abandoned'] };
+  // MK-208: paid call admission where the call was still transferred is high; where it ended, medium.
+  const tiers = { high: ['outbound_dial', 'facebook_marketplace', 'coached_call', 'suspicious_call', 'paid_admission_not_ended'],
+    medium: ['duplicate_caller', 'wrong_business', 'angry_caller', 'paid_admission_ended'], info: ['geo_mismatch', 'quoted_abandoned'] };
   for (const [sev, flags] of Object.entries(tiers)) for (const f of flags) assert.equal(ctx.flagSeverity(f), sev, f);
   assert.equal(ctx.flagSeverity('incentivized_caller'), 'info', 'an unknown or retired flag counts as info');
   assert.deepEqual(plain(ctx.HIGH_FLAGS), tiers.high);
@@ -67,7 +68,7 @@ test('Calls: "High severity only" matches any high flag or suspicious_call, and 
     document: { getElementById: id => ({ value: values[id] ?? '', classList: { contains: c => c === 'active' && on.has(id) } }) },
   }, ['function dashAddDays(', 'function dashMtMidnight(', 'function dashMtRange(', 'function pgQuote(', 'function crSearchFilter(', 'function crBuildFilters('], ['crBuildFilters']);
   const q = decodeURIComponent(ctx.crBuildFilters());
-  assert.match(q, /&and=\(or\(recording_url\.not\.is\.null,ascnd_recording_url\.not\.is\.null\),or\(flags\.cs\.\["outbound_dial"\],flags\.cs\.\["facebook_marketplace"\],flags\.cs\.\["coached_call"\],suspicious_call\.is\.true\)\)/);
+  assert.match(q, /&and=\(or\(recording_url\.not\.is\.null,ascnd_recording_url\.not\.is\.null\),or\(flags\.cs\.\["outbound_dial"\],flags\.cs\.\["facebook_marketplace"\],flags\.cs\.\["coached_call"\],suspicious_call\.is\.true,flags\.cs\.\["paid_admission_not_ended"\]\)\)/);
   assert.doesNotMatch(decodeURIComponent(ctx.crBuildFilters(false)), /coached_call/, 'the strip scope ignores flag drill-downs, so its rates stay real ratios');
   on.clear();
   assert.doesNotMatch(decodeURIComponent(ctx.crBuildFilters()), /coached_call|suspicious_call/);

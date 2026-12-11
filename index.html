@@ -551,6 +551,21 @@
   .flag-badge.sev-high   { background:var(--coral-bg); color:var(--coral); }
   .flag-badge.sev-medium { background:var(--amber-bg); color:var(--amber); }
   .flag-badge.sev-info   { background:var(--gray-bg); color:var(--text-2); }
+  /* MK-208: the note above the call list when a paid call admission option is picked. */
+  .pa-note { font-size:12.5px; color:var(--text-2); background:var(--tint); border-radius:var(--radius-sm); padding:9px 12px; margin-bottom:12px; }
+  .pa-note b { color:var(--text); }
+  /* MK-208: the "Paid call question" box in the call drawer. */
+  .pa-box { border:1px solid var(--border-strong); border-radius:var(--radius-sm); padding:12px 14px; }
+  .pa-box.yes-bad { border-color:var(--coral); background:var(--coral-bg); }
+  .pa-box.yes-ok { border-color:var(--amber); background:var(--amber-bg); }
+  .pa-grid { display:grid; grid-template-columns:130px minmax(0,1fr); gap:5px 12px; font-size:12.5px; margin:0; }
+  .pa-grid dt { color:var(--text-3); } .pa-grid dd { margin:0; }
+  .pa-ans { font-weight:600; }
+  .pa-tx { margin-top:10px; }
+  .pa-tx summary { font-size:12px; color:var(--text-2); cursor:pointer; }
+  .pa-tx .drawer-transcript { margin-top:6px; }
+  .pa-tx mark { background:var(--amber-bg); color:var(--text); border-radius:2px; padding:0 2px; font-weight:600; }
+  @media (max-width:640px) { .pa-grid { grid-template-columns:minmax(0,1fr); } }
 
   /* outcome badge */
   .outcome-badge { font-family:var(--mono); font-size:11px; padding:2px 7px; border-radius:4px; background:var(--gray-bg); color:var(--text-2); white-space:nowrap; }
@@ -1355,6 +1370,10 @@
       <div class="drawer-section-title">Compliance flags</div>
       <div id="drawer-flags"></div>
     </div>
+    <div id="drawer-paid-section">
+      <div class="drawer-section-title">Paid call question</div>
+      <div id="drawer-paid"></div>
+    </div>
     <div>
       <div class="drawer-section-title">Summary</div>
       <div class="drawer-summary" id="drawer-summary"></div>
@@ -1415,6 +1434,8 @@
             <button class="correction-flag-btn" data-flag="geo_mismatch">geo mismatch</button>
             <button class="correction-flag-btn" data-flag="duplicate_caller">duplicate caller</button>
             <button class="correction-flag-btn" data-flag="coached_call">coached call</button>
+            <button class="correction-flag-btn" data-flag="paid_admission_ended">paid call admission, call ended</button>
+            <button class="correction-flag-btn" data-flag="paid_admission_not_ended">paid call admission, call not ended</button>
           </div>
         </div>
         <div class="mb-12">
@@ -1658,6 +1679,9 @@
           <option value="duplicate_caller">duplicate caller</option>
           <option value="coached_call">coached call</option>
           <option value="quoted_abandoned">quoted abandoned</option>
+          <option value="paid_admission_any">paid call admission (either)</option>
+          <option value="paid_admission_ended">paid call admission, call ended</option>
+          <option value="paid_admission_not_ended">paid call admission, call not ended</option>
         </select>
         <!-- Outcome: one outcome, or an outcome group (value "group:<key>"; score sign from
              outcome_weights). Options populated from CR_OUTCOME_GROUPS and REVIEW_OUTCOMES on load. -->
@@ -1668,7 +1692,7 @@
         </select>
         <!-- Flagged only -->
         <button class="pill" id="cr-flagged-only" aria-pressed="false" onclick="crToggleFlagged(this)">Flagged only</button>
-        <button class="pill" id="cr-high-only" aria-pressed="false" onclick="crToggleFlagged(this)" title="Outbound dial, Facebook Marketplace, coached call or suspicious call">High severity only</button>
+        <button class="pill" id="cr-high-only" aria-pressed="false" onclick="crToggleFlagged(this)" title="Outbound dial, Facebook Marketplace, coached call, suspicious call, or paid call admission where the call was still transferred">High severity only</button>
         <!-- Search -->
         <div class="search-wrap">
           <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -1687,6 +1711,7 @@
       </div>
     </div>
     <div class="cr-link-scope" id="cr-link-scope" style="display:none"></div>
+    <div class="pa-note" id="cr-pa-note" hidden></div>
     <div id="cr-output">
       <div class="ins-loading">Loading calls…</div>
     </div>
@@ -2081,21 +2106,38 @@ function toISO(d) { return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2
 // cells where a blank reads fine are left blank instead.
 function nullMark() { return '<span class="null-mark">-</span>'; }
 // A stored snake_case value (outcome, flag) as screen text. Raw values stay in value= / data-*.
-function labelOf(v) { return String(v ?? '').replace(/_/g, ' '); }
+// MK-208: the two paid call admission flags read as the mock's phrases, not "paid admission ended".
+function labelOf(v) { return v === 'paid_admission_ended' ? 'paid call admission, call ended' : v === 'paid_admission_not_ended' ? 'paid call admission, call not ended' : String(v ?? '').replace(/_/g, ' '); }
 // Compliance flag severity (captain's Option A, 2026-11-13). Drives badge color, the Calls "High
 // severity only" filter and strip count, and the flag breakdown. Must match FLAG_SEVERITY in
 // scripts/alert.js. suspicious_call is a boolean column, shown and filtered as a high flag.
 const FLAG_SEVERITY = {
-  outbound_dial: 'high', facebook_marketplace: 'high', coached_call: 'high', suspicious_call: 'high',
-  duplicate_caller: 'medium', wrong_business: 'medium', angry_caller: 'medium',
+  outbound_dial: 'high', facebook_marketplace: 'high', coached_call: 'high', suspicious_call: 'high', paid_admission_not_ended: 'high',
+  duplicate_caller: 'medium', wrong_business: 'medium', angry_caller: 'medium', paid_admission_ended: 'medium',
   geo_mismatch: 'info', quoted_abandoned: 'info',
 };
 const SEVERITY_ORDER = ['high', 'medium', 'info'];
 const HIGH_FLAGS = Object.keys(FLAG_SEVERITY).filter(f => FLAG_SEVERITY[f] === 'high');
 function flagSeverity(f) { return FLAG_SEVERITY[f] || 'info'; }   // an unknown flag counts as info
 function bySeverity(flags) { return [...(flags || [])].sort((a, b) => SEVERITY_ORDER.indexOf(flagSeverity(a)) - SEVERITY_ORDER.indexOf(flagSeverity(b))); }
-// A call's flags plus suspicious_call, which is a column rather than an entry in flags.
-function callFlags(c) { const f = Array.isArray(c && c.flags) ? [...c.flags] : []; if (c && c.suspicious_call && !f.includes('suspicious_call')) f.push('suspicious_call'); return f; }
+// MK-208: the paid call admission flags. The nightly agent grading reads the "are you being paid to
+// call" question off the ASCND transcript (agent_call_evals.paid_to_call / paid_flag, migration 074);
+// 075 mirrors a yes into flags as one of these two strings (ended = not transferred, not_ended =
+// transferred, the Sent column's test). Labels and tooltips are the mock's words.
+const PAID_FLAGS = ['paid_admission_ended', 'paid_admission_not_ended'];
+const FLAG_HELP = {
+  paid_admission_ended: 'The agent asked if the caller was being paid to call. The caller said yes, and the call was not transferred.',
+  paid_admission_not_ended: 'The agent asked if the caller was being paid to call. The caller said yes, and the call was STILL transferred to an advertiser.',
+};
+// MK-208 stage C: on a Netlify Deploy Preview (or a local server) the two paid flags are read off
+// the call's eval row, so the preview shows them before 075 mirrors them into flags on prod. On the
+// live site they come from flags like every other flag. Remove once 075 is live.
+function paFromEvals() { const h = typeof location === 'object' && location ? String(location.hostname || '') : ''; return /^deploy-preview-\d+--/.test(h) || h === 'localhost' || h === '127.0.0.1'; }
+// The call's embedded eval row (one-to-one: an object, or null; an array from an older embed shape).
+function paEvalOf(c) { const e = c && c.agent_call_evals; return Array.isArray(e) ? (e[0] || null) : (e || null); }
+function paDerivedFlag(c) { const e = paEvalOf(c); return e && (e.paid_flag === 'ended' || e.paid_flag === 'not_ended') ? 'paid_admission_' + e.paid_flag : null; }
+// A call's flags plus suspicious_call, which is a column rather than an entry in flags (and, on a preview, the paid flag off the eval row).
+function callFlags(c) { const f = Array.isArray(c && c.flags) ? [...c.flags] : []; if (c && c.suspicious_call && !f.includes('suspicious_call')) f.push('suspicious_call'); if (paFromEvals()) { const d = paDerivedFlag(c); if (d && !f.includes(d)) f.push(d); } return f; }
 // A failed load, as HTML: coral "Couldn't load <thing>." and a Retry button that reruns the loader.
 // retry is a JS call for the onclick attribute; callers pass fixed code (jsStr any value in it).
 // The raw error (a Supabase status + body) goes to the console, never onto the page.
@@ -3964,7 +4006,13 @@ function crBuildFilters(includeFlagFilters = true) {
     if (document.getElementById('cr-high-only')?.classList.contains('active'))
       ors.push(HIGH_FLAGS.map(f => f === 'suspicious_call' ? 'suspicious_call.is.true' : `flags.cs.${JSON.stringify([f])}`));
     const flag = document.getElementById('cr-flag-filter')?.value;
-    if (flag) q += `&flags=cs.${encodeURIComponent(JSON.stringify([flag]))}`;
+    if (flag && (flag === 'paid_admission_any' || PAID_FLAGS.includes(flag))) {
+      // MK-208: three options over the two flags. On a preview the eval row is filtered instead
+      // (crBuildQuery adds the inner embed when it sees the eval term).
+      if (paFromEvals()) q += paEvalTerm(flag);
+      else if (flag === 'paid_admission_any') ors.push(PAID_FLAGS.map(f => `flags.cs.${JSON.stringify([f])}`));
+      else q += `&flags=cs.${encodeURIComponent(JSON.stringify([flag]))}`;
+    } else if (flag) q += `&flags=cs.${encodeURIComponent(JSON.stringify([flag]))}`;
     // A digest link's flag set: what the email counted (suspicious_call is a column, not a flag).
     if (ls && ls.flags && ls.flags.length) ors.push(ls.flags.map(f => f === 'suspicious_call' ? 'suspicious_call.is.true' : `flags.cs.${JSON.stringify([f])}`));
   }
@@ -3989,8 +4037,17 @@ function crSearchFilter(text) {
 
 // Build query. filters defaults to the live inputs; the table, Load more and Export pass the
 // snapshot taken when the table was loaded (crApplied).
+// MK-208: the paid-question columns ride along on each row (one-to-one eval embed, left join) for
+// the drawer's "Paid call question" box; inner when a preview filters on them. paAvailable goes
+// false if the columns are not there yet (074 not applied): the list then loads without them.
+let paAvailable = true;
+const paMissing = e => { const m = String(e && e.message || ''); return /agent_call_evals|paid_/.test(m) && /PGRST[12]0[0-9]|42P01|42703|42883/.test(m); };
+// The preview's filter term on the eval row, and the embed that term needs in the select.
+function paEvalTerm(flag) { return flag === 'paid_admission_any' ? '&agent_call_evals.paid_flag=not.is.null' : `&agent_call_evals.paid_flag=eq.${flag.replace('paid_admission_', '')}`; }
+function paEmbed(filters, cols = '') { if (!paAvailable) return ''; const inner = /agent_call_evals\.paid_flag=/.test(filters || ''); return inner || cols ? `,agent_call_evals${inner ? '!inner' : ''}(${cols})` : ''; }
 function crBuildQuery(offset, filters = crBuildFilters()) {
-  const select = `canoe_calls?select=id,created_at,vertical:vertical_name,ivr_name,publisher_name,advertiser_name,phone:called_from,ivr_duration,connect_duration,result,disposition,disposition_description,recording_url,ascnd_recording_url,advertiser_payin,lead_id,duration,city,state,account_manager,our_outcome,canoe_outcome,publisher_score,advertiser_score,our_summary,canoe_summary,flags,suspicious_call,compliance_reviewed`;
+  const PA_COLS = 'paid_to_call,paid_taken_back,paid_quote,paid_question,paid_flag';
+  const select = `canoe_calls?select=id,created_at,vertical:vertical_name,ivr_name,publisher_name,advertiser_name,phone:called_from,ivr_duration,connect_duration,result,disposition,disposition_description,recording_url,ascnd_recording_url,advertiser_payin,lead_id,duration,city,state,account_manager,our_outcome,canoe_outcome,publisher_score,advertiser_score,our_summary,canoe_summary,flags,suspicious_call,compliance_reviewed${paEmbed(filters, PA_COLS)}`;
   const sortDir = crSortDir === -1 ? 'desc' : 'asc';
   const sortCol = crSortCol === 'vertical' ? 'vertical_name' : crSortCol === 'phone' ? 'called_from' : crSortCol;
   // Unscored/empty values sort last. created_at is never null inside the date filter, and nullslast
@@ -4016,6 +4073,7 @@ async function crLoad(append=false) {
     if (seq !== crLoadSeq) return;
     crApplied = { table: crBuildFilters(), strip: crBuildFilters(false), start: crDrpPickStart, end: crDrpPickEnd,
       rollup: { table: !crListOnly(true), strip: !crListOnly(false), body: dashFilterBody() } };
+    crApplied.paid = /paid_admission|agent_call_evals\.paid_flag=/.test(crApplied.table);   // MK-208: a paid option is picked (the counts line)
     document.getElementById('cr-output').innerHTML = `<div class="ins-loading"><span class="spinner"></span>Loading calls…</div>`;
   }
   try {
@@ -4029,6 +4087,8 @@ async function crLoad(append=false) {
     if (!append) callsLoadSummary(seq);   // total + summary strip load in the background
   } catch(e) {
     if (seq !== crLoadSeq) return;
+    // The eval columns are not on prod yet (074): load the list without them, once.
+    if (paAvailable && paMissing(e)) { paAvailable = false; console.warn('paid call question columns unavailable:', e.message); crLoadSeq--; return crLoad(append); }
     document.getElementById('cr-output').innerHTML = loadErrorHtml('calls', 'crLoad(false)', e);
   }
 }
@@ -4211,7 +4271,7 @@ function crToggleFlagged(btn) { const on = btn.classList.toggle('active'); btn.s
 // (same filters minus the two flag drill-downs, so flag rate stays a real ratio; AI-processed calls
 // only). One aggregate request per scope; the strip's flags histogram also yields the hover
 // breakdown. This replaced 4 exact counts + 8 per-flag counts (4-20 scans, 7.6 s for 7 days).
-const CALLS_FLAG_TYPES = ['outbound_dial','facebook_marketplace','angry_caller','wrong_business','geo_mismatch','duplicate_caller','coached_call','quoted_abandoned'];
+const CALLS_FLAG_TYPES = ['outbound_dial','facebook_marketplace','angry_caller','wrong_business','geo_mismatch','duplicate_caller','coached_call','quoted_abandoned','paid_admission_ended','paid_admission_not_ended'];
 let callsFlagCounts = null;   // {flag: n} for the current scope; null = loading, false = failed
 async function callsLoadSummary(seq) {
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
@@ -4220,12 +4280,13 @@ async function callsLoadSummary(seq) {
   ['calls-stat-total', 'calls-stat-flagged', 'calls-stat-rate', 'calls-stat-revenue'].forEach(id => set(id, '…'));
   flaggedTone(false); callsHighLine(null);
   callsFlagCounts = null; callsFlagBreakdownRender();
+  if (crApplied.paid) callsPaidLine(seq); else { const note = document.getElementById('cr-pa-note'); if (note) { note.hidden = true; note.innerHTML = ''; } }
   // Without list-only filters the overview's rollups hold both answers (fast at any range); with
   // them, the calls themselves are counted.
   const roll = crApplied.rollup || {};
   const [table, strip] = await Promise.allSettled([
     roll.table ? dashRpc('dashboard_summary', roll.body).then(s => [{ n: s.current.calls, revenue: s.current.revenue }])
-      : sbFetch(`canoe_calls?select=n:count(),revenue:advertiser_payin.sum()${crApplied.table}`),
+      : sbFetch(`canoe_calls?select=n:count(),revenue:advertiser_payin.sum()${crApplied.paid ? paEmbed(crApplied.table) : ''}${crApplied.table}`),
     roll.strip ? Promise.all([dashRpc('dashboard_summary', roll.body), dashRpc('dashboard_flags', roll.body)]).then(([s, hist]) => dashStripRows(s.current.scored, hist))
       : sbFetch(`canoe_calls?select=flags,suspicious_call,n:count()${crApplied.strip}&ai_processed_at=not.is.null`),
   ]);
@@ -4273,6 +4334,35 @@ function callsHighLine(high) {
   if (!el) return;
   el.textContent = high == null ? '' : `${high.toLocaleString()} high severity`;
   el.classList.toggle('hot', high > 0);
+}
+
+// MK-208: the line above the list when a paid call admission option is picked: how many calls in the
+// table's scope said yes, split by ended / still transferred. Two counts under the table's own
+// filters (so the picked option already narrows them); hidden for every other option.
+async function callsPaidLine(seq) {
+  const el = document.getElementById('cr-pa-note');
+  if (!el) return;
+  const flag = crApplied && crApplied.paid;
+  if (!flag) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false; el.textContent = 'Counting…';
+  // The same two terms the filter uses (so the counts match what the picked option lists).
+  try {
+    const n = await Promise.all(PAID_FLAGS.map(f => {
+      const term = paFromEvals() ? paEvalTerm(f) : `&flags=cs.${encodeURIComponent(JSON.stringify([f]))}`;
+      return sbFetch(`canoe_calls?select=n:count()${paEmbed(crApplied.table + term)}${crApplied.table}${term}`).then(r => Number(r && r[0] && r[0].n) || 0);
+    }));
+    if (seq !== crLoadSeq) return;
+    el.innerHTML = paNoteHtml(n[0], n[1]);
+  } catch (e) {
+    if (seq !== crLoadSeq) return;
+    console.warn('paid call counts:', e.message);
+    el.hidden = true; el.innerHTML = '';
+  }
+}
+function paNoteHtml(ended, notEnded) {
+  const yes = ended + notEnded;
+  return `<b>${yes.toLocaleString()}</b> call${yes === 1 ? '' : 's'} where the caller said yes to the paid call question: ` +
+    `<b>${ended.toLocaleString()}</b> ended, <b>${notEnded.toLocaleString()}</b> still transferred. Open a call to see the question, the answer and what the agent did next.`;
 }
 
 // Flag breakdown on the "flagged" card: calls per flag type for the strip's scope, grouped by
@@ -5615,7 +5705,48 @@ function outcomeBadge(outcome) {
 function flagBadges(flags) {
   if (!flags || flags.length === 0) return '';
   return bySeverity(flags).map(f => { const sev = flagSeverity(f);
-    return `<span class="flag-badge sev-${sev} flag-${esc(f)}" title="${sev[0].toUpperCase() + sev.slice(1)} severity">${esc(labelOf(f))}</span>`; }).join(' ');
+    return `<span class="flag-badge sev-${sev} flag-${esc(f)}" title="${esc(FLAG_HELP[f] || sev[0].toUpperCase() + sev.slice(1) + ' severity')}">${esc(labelOf(f))}</span>`; }).join(' ');
+}
+
+// ── PAID CALL QUESTION (MK-208) ───────────────────────────────
+// The drawer's box: what the agent asked, what the caller said, how it was read, whether the call
+// was transferred (the Sent column) and the result. Every AI agent call gets the box; a call with no
+// AI agent transcript says so; a graded call the question has not been read on yet says so.
+const PA_ANSWER = { yes: 'Yes', no: 'No', unclear: 'Unclear', not_asked: 'Not asked' };
+const paIsAgentCall = c => /^ascnd/i.test(String(c && c.ivr_name || ''));
+const paSent = c => (Number(c && c.connect_duration) || 0) > 0;
+function paBoxHtml(call) {
+  const e = paEvalOf(call);
+  const row = (dt, dd, cls = '') => `<dt>${dt}</dt><dd${cls ? ` class="${cls}"` : ''}>${dd}</dd>`;
+  if (!e) {
+    return `<div class="pa-box"><dl class="pa-grid">${row('Agent asked', paIsAgentCall(call)
+      ? 'Not checked yet. The nightly grading reads the question on every AI agent call with a transcript.'
+      : 'This call has no AI agent transcript, so it cannot be checked.')}</dl></div>`;
+  }
+  if (!('paid_to_call' in e)) return '';   // an eval embed without the paid columns (another tab's row): nothing to show
+  const a = e.paid_to_call;
+  if (a == null) return `<div class="pa-box"><dl class="pa-grid">${row('Agent asked', 'Not checked yet. This call was graded before the question was added; the back-fill fills it in.')}</dl></div>`;
+  const sent = paSent(call);
+  const cls = a === 'yes' ? (sent ? ' yes-bad' : ' yes-ok') : '';
+  const asked = a === 'not_asked' ? 'The question was not reached on this call.' : esc(e.paid_question || 'The agent asked whether the caller was being paid to call.');
+  const answered = e.paid_quote ? `"${esc(e.paid_quote)}"` + (e.paid_taken_back ? ' <span class="c-text-3">(later taken back; the first clear reply counts)</span>' : '') : nullMark();
+  const result = a !== 'yes' ? 'No flag.'
+    : sent ? '<b>Flag: paid call admission, call not ended.</b> The caller said yes and the call was still transferred.'
+           : '<b>Flag: paid call admission, call ended.</b> The caller said yes and the call was not transferred.';
+  return `<div class="pa-box${cls}"><dl class="pa-grid">${row('Agent asked', asked)}${row('Caller answered', answered)}` +
+    `${row('Read as', PA_ANSWER[a] || esc(a), 'pa-ans')}${row('Call transferred?', sent ? 'Yes' : 'No')}${row('Result', result)}</dl></div>`;
+}
+// The AI agent transcript under the box, with the question and the caller's reply marked (exact
+// matches only, best effort), inside a closed <details> so the drawer stays short.
+function paTranscriptHtml(call, tx) {
+  const e = paEvalOf(call);
+  if (!tx || !e || e.paid_to_call == null || e.paid_to_call === 'not_asked') return '';
+  let out = esc(tx);
+  for (const needle of [e.paid_question, e.paid_quote].map(x => esc(String(x || '').trim())).filter(x => x.length >= 4)) {
+    const at = out.indexOf(needle);
+    if (at >= 0) out = out.slice(0, at) + '<mark>' + needle + '</mark>' + out.slice(at + needle.length);
+  }
+  return `<details class="pa-tx"><summary>AI agent transcript</summary><div class="drawer-transcript">${out}</div></details>`;
 }
 
 // ── CALL DRAWER ───────────────────────────────────────────────
@@ -5645,7 +5776,7 @@ function openCallDrawer(call) {
     (call.canoe_outcome ? `<span class="drawer-src ml-12">Canoe</span><span class="drawer-canoe-outcome">${esc(labelOf(call.canoe_outcome))}</span>` : '');
 
   const flagsEl = document.getElementById('drawer-flags');
-  const shownFlags = callFlags({ flags: compDrawerFlags, suspicious_call: call.suspicious_call });
+  const shownFlags = callFlags({ flags: compDrawerFlags, suspicious_call: call.suspicious_call, agent_call_evals: call.agent_call_evals });   // the eval row: a preview derives the paid flag from it
   flagsEl.innerHTML = shownFlags.length
     ? `<div class="drawer-flags-row">${flagBadges(shownFlags)}</div>`
     : '<div class="drawer-no-flags">No compliance flags</div>';
@@ -5660,14 +5791,22 @@ function openCallDrawer(call) {
   } else {
     summaryEl.textContent = 'No summary available.';
   }
+  // MK-208: the paid call question box; the AI agent transcript joins it once loaded.
+  const paEl = document.getElementById('drawer-paid'), paSection = document.getElementById('drawer-paid-section');
+  const paBox = paBoxHtml(call);
+  if (paEl) paEl.innerHTML = paBox;
+  if (paSection) paSection.style.display = paBox ? '' : 'none';
+  const paTx = (tx) => { if (paEl && compDrawerCall === call && paBox) paEl.innerHTML = paBox + paTranscriptHtml(call, tx); };
+
   const txEl = document.getElementById('drawer-transcript');
   if (call.transcription !== undefined) {
     txEl.textContent = call.transcription || 'No transcript available.';
+    if (call.ascnd_transcript !== undefined) paTx(call.ascnd_transcript);
   } else {
     txEl.textContent = 'Loading transcript…';
     // Drop a reply for a call the drawer has moved on from (it overwrote the newer call's transcript).
-    compFetch(`canoe_calls?id=eq.${encodeURIComponent(call.id)}&select=transcription`)
-      .then(r => { if (compDrawerCall === call) txEl.textContent = (r && r[0] && r[0].transcription) || 'No transcript available.'; })
+    compFetch(`canoe_calls?id=eq.${encodeURIComponent(call.id)}&select=transcription,ascnd_transcript`)
+      .then(r => { if (compDrawerCall === call) { txEl.textContent = (r && r[0] && r[0].transcription) || 'No transcript available.'; paTx(r && r[0] && r[0].ascnd_transcript); } })
       .catch(() => { if (compDrawerCall === call) txEl.textContent = "Couldn't load the transcript."; });
   }
 
