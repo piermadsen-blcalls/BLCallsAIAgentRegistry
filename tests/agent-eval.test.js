@@ -145,8 +145,8 @@ function stubFetch({ pending = [], inFlight = [], jobs = [], calls = [], batch =
     if (url.includes('/rest/v1/agent_ivr_aliases?')) return ok(ALIASES);
     if (url.endsWith('/rpc/agent_eval_pending')) return ok(pending);
     if (url.includes('/agent_call_evals?select=call_id,verdict&paid_to_call=is.null')) return ok(paidPending);
-    if (url.includes('/agent_eval_jobs?status=in.(submitted,processing)&select=call_ids')) return ok(inFlight.map(ids => ({ call_ids: ids })));
-    if (url.includes('/agent_eval_jobs?status=in.(submitted,processing)&order=')) return ok(jobs);
+    if (url.includes('/agent_eval_jobs?status=in.(submitted,processing,paid_submitted,paid_processing)&select=call_ids')) return ok(inFlight.map(ids => ({ call_ids: ids })));
+    if (url.includes('/agent_eval_jobs?status=in.(submitted,processing,paid_submitted,paid_processing)&order=')) return ok(jobs);
     if (url.includes('/rest/v1/canoe_calls?id=in.')) return ok(calls);
     if (url.includes(':batchGenerateContent')) return ok({ name: 'batches/agent-1' });
     if (url.includes(':generateContent')) return ok(generate);
@@ -177,6 +177,7 @@ test('submit: silent calls are written as no_conversation, in-flight calls skipp
   const job = log.find(r => r.method === 'POST' && r.url.endsWith('/rest/v1/agent_eval_jobs'));
   assert.deepEqual(job.body.call_ids, [PEST.id, A1.id]);
   assert.equal(job.body.prompt_version, 'agent-v1.2');
+  assert.equal(job.body.status, 'submitted', 'full grades keep the status the scheduled ingest reads');
 
   for (const w of writes(log)) assert.match(w.url, /\/rest\/v1\/(agent_call_evals|agent_eval_jobs)\b/, `unexpected write: ${w.method} ${w.url}`);
 });
@@ -331,6 +332,7 @@ test('paid back-fill submit: graded rows without an answer, not_asked written fo
   assert.equal(submit[0].body.batch.displayName.slice(0, 13), 'blcalls-paid-');
   const job = log.find(r => r.method === 'POST' && r.url.endsWith('/rest/v1/agent_eval_jobs'));
   assert.equal(job.body.prompt_version, 'paid-v1');
+  assert.equal(job.body.status, 'paid_submitted', 'its own status: an ingest running older code (main) reads only submitted/processing, so it can never overwrite a full grade with this reply');
   assert.deepEqual(job.body.call_ids, [A1.id, PEST.id]);
   for (const w of writes(log)) assert.match(w.url, /\/rest\/v1\/(agent_call_evals|agent_eval_jobs)\b/, `unexpected write: ${w.method} ${w.url}`);
 });
@@ -355,7 +357,7 @@ test('paid back-fill: off by default, and the dry run writes nothing', async () 
 
 test('paid back-fill ingest: a paid-v1 job updates the five paid columns only; a bad reply leaves the row for next time', async () => {
   const m = load();
-  const job = { id: 'p1', job_name: 'batches/paid-1', model: 'gemini-test', prompt_version: 'paid-v1', status: 'processing', call_ids: [A1.id, PEST.id, A5.id] };
+  const job = { id: 'p1', job_name: 'batches/paid-1', model: 'gemini-test', prompt_version: 'paid-v1', status: 'paid_processing', call_ids: [A1.id, PEST.id, A5.id] };
   const item = (key, paid_call, usage) => ({ metadata: { key }, response: { candidates: [{ content: { parts: [{ text: JSON.stringify({ paid_call }) }] } }], usageMetadata: usage } });
   const batch = { metadata: { state: 'BATCH_STATE_SUCCEEDED' }, response: { inlinedResponses: { inlinedResponses: [
     item(A1.id, { asked: true, question: PAID_Q, answer: 'yes', taken_back: false, quote: 'Yes.' }, { promptTokenCount: 400, candidatesTokenCount: 30 }),
@@ -392,4 +394,14 @@ test('ingest: a full-grade job still writes whole rows, now with the paid column
   assert.ok(log.some(r => r.url.includes('/canoe_calls?id=in.') && r.url.includes('select=id,ivr_name,created_at,connect_duration')), 'the ingest reads connect_duration');
   const up = log.find(r => r.method === 'POST' && r.url.includes('/agent_call_evals?on_conflict=call_id'));
   assert.deepEqual([up.body[0].paid_to_call, up.body[0].paid_flag, up.body[0].verdict], ['yes', 'not_ended', 'good']);
+});
+
+test('paid jobs: a running one is marked paid_processing, and an older ingest query would never list it', async () => {
+  const m = load();
+  const log = stubFetch({ jobs: [{ id: 'p2', job_name: 'batches/paid-2', status: 'paid_submitted', prompt_version: 'paid-v1', call_ids: [A1.id] }], batch: { metadata: { state: 'BATCH_STATE_RUNNING' } } });
+  await m.runIngest();
+  assert.deepEqual(writes(log).map(w => w.body), [{ status: 'paid_processing' }]);
+  // What main's ingest asks for today (056 + agent-v1.1): neither paid status is in its list.
+  const mainQuery = 'agent_eval_jobs?status=in.(submitted,processing)';
+  for (const s of ['paid_submitted', 'paid_processing']) assert.ok(!mainQuery.includes(s));
 });

@@ -21,6 +21,9 @@
  *     being paid to call" question on calls graded in the last N days whose row has no answer yet
  *     (agent_call_evals.paid_to_call is null), with the short paid-only prompt (paid-v1). Its ingest
  *     updates the five paid_* columns only; the 18 judgements and the row's prompt_version stay.
+ *     Paid jobs sit in agent_eval_jobs with status paid_submitted / paid_processing, so an ingest
+ *     running older code (main, before this ships) never picks them up and never mistakes the short
+ *     reply for a full grade. Until the merge, dispatch the ingest workflow from this branch.
  */
 
 // Loads scripts/.env (via process.js) and the shared JSON parser; process.js does not run on require.
@@ -244,6 +247,10 @@ function paidColumns(paid, call) {
            paid_flag: paidFlagOf(paid.answer, call.connect_duration) };
 }
 const PAID_NOT_ASKED = { asked: false, question: null, answer: 'not_asked', taken_back: false, quote: null };
+// Job statuses. Paid-only jobs use their own pair so that an older ingest (which only reads
+// submitted / processing) cannot pick them up and overwrite a full grade with a paid-only reply.
+const OPEN_STATUSES = ['submitted', 'processing', 'paid_submitted', 'paid_processing'];
+const isPaidJob = (job) => String(job.status || '').startsWith('paid_') || String(job.prompt_version || '').startsWith('paid-');
 
 // Code-decided verdict (design section 2), like geo_mismatch in process.js.
 function computeVerdict(e) {
@@ -411,7 +418,7 @@ async function fetchCandidates() {
 
 // Calls already in an open job: submit stamps nothing on the call, so dedupe here (no double pay).
 async function fetchInFlightIds() {
-  const rows = await sb('agent_eval_jobs?status=in.(submitted,processing)&select=call_ids') || [];
+  const rows = await sb(`agent_eval_jobs?status=in.(${OPEN_STATUSES.join(',')})&select=call_ids`) || [];
   return new Set(rows.flatMap(r => r.call_ids || []));
 }
 
@@ -475,7 +482,7 @@ async function submitJobs(calls, requestFor, promptVersion, kind) {
       break;
     }
     await sb('agent_eval_jobs', { method: 'POST', prefer: 'return=minimal', body: {
-      job_name: job.name, model: AI_MODEL, prompt_version: promptVersion, status: 'submitted',
+      job_name: job.name, model: AI_MODEL, prompt_version: promptVersion, status: kind === 'paid' ? 'paid_submitted' : 'submitted',
       call_ids: group.map(c => c.id), call_count: group.length,
     } });
     console.log(`  Submitted ${job.name} (${group.length} calls)`);
@@ -599,7 +606,7 @@ async function runDryRun(calls, agentFor, registered) {
 // ── Ingest ────────────────────────────────────────────────────
 async function runIngest() {
   if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY not set');
-  const jobs = await sb('agent_eval_jobs?status=in.(submitted,processing)&order=submitted_at.asc') || [];
+  const jobs = await sb(`agent_eval_jobs?status=in.(${OPEN_STATUSES.join(',')})&order=submitted_at.asc`) || [];
   console.log(`Found ${jobs.length} open agent job(s)`);
   if (!jobs.length) return;
   const agentFor = await loadAgentLookup();
@@ -609,10 +616,11 @@ async function runIngest() {
       const state = data.metadata?.state || data.state || 'UNKNOWN';
       console.log(`  ${job.job_name}: ${state}`);
       if (/PENDING|RUNNING/.test(state)) {
-        if (job.status !== 'processing') await sb(`agent_eval_jobs?id=eq.${job.id}`, { method: 'PATCH', prefer: 'return=minimal', body: { status: 'processing' } });
+        const processing = isPaidJob(job) ? 'paid_processing' : 'processing';
+        if (job.status !== processing) await sb(`agent_eval_jobs?id=eq.${job.id}`, { method: 'PATCH', prefer: 'return=minimal', body: { status: processing } });
         continue;
       }
-      if (/SUCCEEDED/.test(state)) { await (String(job.prompt_version || '').startsWith('paid-') ? ingestPaidJob(job, data) : ingestAgentJob(job, data, agentFor)); continue; }
+      if (/SUCCEEDED/.test(state)) { await (isPaidJob(job) ? ingestPaidJob(job, data) : ingestAgentJob(job, data, agentFor)); continue; }
       // Terminal failure: no eval rows were written, so the calls stay in the queue for a future submit.
       const status = /EXPIRED/.test(state) ? 'expired' : /CANCELLED/.test(state) ? 'cancelled' : 'failed';
       await sb(`agent_eval_jobs?id=eq.${job.id}`, { method: 'PATCH', prefer: 'return=minimal', body: { status, error: state, completed_at: new Date().toISOString() } });
