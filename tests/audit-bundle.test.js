@@ -345,7 +345,7 @@ test('N6: Load more and Export reuse the filters the table was loaded with, not 
     crSortCol: 'created_at', crSortDir: -1, live: '&publisher_name=ilike.*Acme*', compAssignments: [{}], AGENTS: [], aliasesForAgent: () => [],
     crBuildFilters(withFlags = true) { return this.live + (withFlags ? '' : '&strip'); },
     loadOutcomeWeights: async () => ({}), ensureVerticals: async () => {}, crRender() {}, callsLoadSummary() {},
-    crListOnly: () => true, dashFilterBody: () => ({}),
+    crListOnly: () => true, dashFilterBody: () => ({}), paEmbed: () => '',
     document: { getElementById: id => els[id] || {} }, alert() {}, console: { warn() {} },
     sbFetch: async url => { fetched.push(url); return Array.from({ length: 25 }, (_, i) => ({ id: 'r' + i })); },
     Blob: class {}, URL: { createObjectURL: () => '', revokeObjectURL() {} },
@@ -439,7 +439,7 @@ test('N7: the call drawer ignores a transcript that arrives after it moved to an
   const el = id => (els[id] ??= { innerHTML: '', textContent: '', style: {}, classList: { add() {}, remove() {}, toggle() {} }, value: '' });
   const pending = {};
   const ctx = load({
-    ...OUTCOME_SETS, compDrawerCall: null, compDrawerFlags: [], copyId() {}, loadCorrectionHistory() {},
+    ...OUTCOME_SETS, compDrawerCall: null, compDrawerFlags: [], copyId() {}, loadCorrectionHistory() {}, paBoxHtml: () => '', paTranscriptHtml: () => '',
     document: { getElementById: el, querySelectorAll: () => [] },
     compFetch: url => { const d = deferred(); pending[decodeURIComponent(url.match(/id=eq\.([^&]*)/)[1])] = d; return d.promise; },
   }, ['function esc(', 'function nullMark(', 'function labelOf(', 'function outcomeBadge(', 'function flagBadges(', 'function openCallDrawer('], ['openCallDrawer']);

@@ -30,6 +30,9 @@ on:
       test_call_ids:
         description: 'Agent scorer only: comma-separated call ids to score instead of the queue (pair with dry_run=true to preview)'
         default: ''
+      paid_backfill_days:
+        description: 'Agent scorer only (MK-208): instead of the queue, read the "are you being paid to call" question on calls graded in the last N days that have no answer yet, with the short paid-only prompt (0 = off). Pair with dry_run=true to preview; batch_size caps the calls per run.'
+        default: '0'
 
 # One submit at a time: overlapping runs could both pass the in-flight check and pay twice.
 concurrency:
@@ -74,4 +77,5 @@ jobs:
           BATCH_SIZE:           ${{ github.event.inputs.batch_size || '500' }}
           DRY_RUN:              ${{ github.event.inputs.dry_run || 'false' }}
           TEST_CALL_IDS:        ${{ github.event.inputs.test_call_ids || '' }}
+          PAID_BACKFILL_DAYS:   ${{ github.event.inputs.paid_backfill_days || '0' }}
         run: node scripts/agent_eval.js

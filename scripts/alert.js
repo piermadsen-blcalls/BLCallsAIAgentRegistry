@@ -49,10 +49,11 @@ const AI_FLAGS = ['outbound_dial', 'facebook_marketplace', 'angry_caller', 'wron
 // Flag severity (captain's Option A, 2026-11-13). Orders the digest: high-severity accounts and
 // flags first. Must match FLAG_SEVERITY in index.html.
 const FLAG_SEVERITY = {
-  outbound_dial: 'high', facebook_marketplace: 'high', coached_call: 'high', suspicious_call: 'high',
-  duplicate_caller: 'medium', wrong_business: 'medium', angry_caller: 'medium',
+  outbound_dial: 'high', facebook_marketplace: 'high', coached_call: 'high', suspicious_call: 'high', paid_admission_not_ended: 'high',
+  duplicate_caller: 'medium', wrong_business: 'medium', angry_caller: 'medium', paid_admission_ended: 'medium',
   geo_mismatch: 'info', quoted_abandoned: 'info',
 };
+// MK-208: the two paid_admission_* flags are on purpose NOT in AI_FLAGS, so they never reach an email.
 const sevRank = f => ['high', 'medium', 'info'].indexOf(FLAG_SEVERITY[f] || 'info');
 
 const BOOTSTRAP_DAYS = 7;  // first-ever digest window when there's no last_sent_at

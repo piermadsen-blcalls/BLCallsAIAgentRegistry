@@ -16,7 +16,11 @@
  *   BACKFILL_DAYS (default 30; 0 = all history), BATCH_SIZE (default 500), GEMINI_CHUNK (500),
  *   THINKING_LEVEL (default 'low'; '' sends no thinkingConfig),
  *   TEST_CALL_IDS (comma list: score exactly these calls, already scored or not),
- *   DRY_RUN=true (submit: score each call synchronously and print the reply + verdict; writes nothing).
+ *   DRY_RUN=true (submit: score each call synchronously and print the reply + verdict; writes nothing),
+ *   PAID_BACKFILL_DAYS (MK-208; submit only, default 0 = off): instead of the queue, read the "are you
+ *     being paid to call" question on calls graded in the last N days whose row has no answer yet
+ *     (agent_call_evals.paid_to_call is null), with the short paid-only prompt (paid-v1). Its ingest
+ *     updates the five paid_* columns only; the 18 judgements and the row's prompt_version stay.
  */
 
 // Loads scripts/.env (via process.js) and the shared JSON parser; process.js does not run on require.
@@ -34,13 +38,27 @@ const MAX_TOKENS           = parseInt(process.env.MAX_TOKENS    || '4096', 10);
 const THINKING_LEVEL       = process.env.THINKING_LEVEL ?? 'low';
 const DRY_RUN              = process.env.DRY_RUN        === 'true';
 const TEST_CALL_IDS        = (process.env.TEST_CALL_IDS || '').split(',').map(s => s.trim()).filter(Boolean);
+const PAID_BACKFILL_DAYS   = parseInt(process.env.PAID_BACKFILL_DAYS || '0', 10);
 
 // Assumed batch price for the cost line in the logs (half the 3.5 Flash list price; the repo has
 // no 3.6 Flash price). USD per million tokens.
 const PRICE_IN = 0.75, PRICE_OUT = 4.50;
 
-// ── Prompt (design report Appendix A, agent-v1.1) ─────────────
-const AGENT_PROMPT_VERSION = 'agent-v1.1';
+// ── Prompt (design report Appendix A, agent-v1.1; MK-208 adds item 19, agent-v1.2) ─────────────
+const AGENT_PROMPT_VERSION = 'agent-v1.2';
+// The "are you being paid to call" question (MK-208). Shared by the main prompt (item 19) and the
+// paid-only back-fill prompt, so both read the question the same way.
+const PAID_RULES = `Some agents ask the caller whether anyone is paying them, rewarding them or offering them something (money, a gift card, a reward) to make this call. Report:
+   - asked: true if the agent put that question to the caller, in any wording; false if it never did.
+   - question: the agent's question, in its words, when asked; else null.
+   - answer: yes | no | unclear | not_asked.
+     - yes: the caller's FIRST clear reply was that they are being paid, rewarded or compensated to call.
+     - no: the caller's first clear reply was that they are not.
+     - unclear: the agent asked, but the reply was cut off, garbled, off topic or a question back, and the caller never gave a clear answer.
+     - not_asked: the agent never put the question to the caller, including when the caller left before it.
+     The first clear reply counts even if the caller later changes it. When the agent's question is split over several "bot:" lines because the caller talked over it, read those lines as one question.
+   - taken_back: true when the caller gave a clear yes or no and later said the opposite; else false.
+   - quote: the caller's own words for the reply you read, short and exact, when answer is yes or unclear; else null.`;
 const AGENT_PROMPT = `You are a QA analyst for a pay-per-call network. You review the AI phone agent's side of ONE call and grade how the AGENT performed. You are not grading the caller, the publisher or the buyer, and you do not grade the agent by whether the call was later sold or connected.
 
 HOW THESE AGENTS WORK
@@ -126,6 +144,8 @@ JUDGE THESE
 
 18. confidence: high | medium | low.
 
+19. paid_call: the "are you being paid to call" question. ${PAID_RULES}
+
 Respond with valid JSON only:
 {
   "caller_need": "<few words>",
@@ -145,8 +165,21 @@ Respond with valid JSON only:
   "summary": "<1-2 sentences>",
   "top_issue": null,
   "evidence": [ { "finding": "<finding>", "quote": "<exact quote>" } ],
-  "confidence": "high"
+  "confidence": "high",
+  "paid_call": { "asked": true, "question": "<the agent's question>", "answer": "no", "taken_back": false, "quote": null }
 }`;
+
+// The paid-only prompt for the back-fill of calls graded before agent-v1.2 (MK-208). One thing is
+// read; the 18 judgements of the main prompt are not touched.
+const PAID_PROMPT_VERSION = 'paid-v1';
+const PAID_PROMPT = `You are a QA analyst for a pay-per-call network. You read the AI phone agent's side of ONE call and report ONE thing: the "are you being paid to call" question. Nothing else is graded.
+
+The transcript is machine speech-to-text: "bot:" = the AI agent, "human:" = the caller. Caller lines are often cut off or misheard. Transcripts may be in Spanish; always answer in English.
+
+${PAID_RULES}
+
+Respond with valid JSON only:
+{ "paid_call": { "asked": true, "question": "<the agent's question>", "answer": "no", "taken_back": false, "quote": null } }`;
 
 // ── Output validation ─────────────────────────────────────────
 const ENUMS = {
@@ -172,6 +205,7 @@ const FALLBACK = {
 const RULE_ANSWERS = ['pass', 'fail', 'ambiguous', 'no_answer', 'not_asked'];
 const AGENT_FLAGS = ['transferred_non_initiator', 'transferred_disqualified_source', 'claimed_to_be_requested_company',
                      'rude_or_dismissive', 'off_script_advice', 'promised_outcome'];
+const PAID_ANSWERS = ['yes', 'no', 'unclear', 'not_asked'];
 
 const norm = (v) => String(v ?? '').trim().toLowerCase();
 const pick = (v, allowed, fallback) => { const n = norm(v); return allowed.includes(n) ? n : fallback; };
@@ -182,6 +216,34 @@ const topIssue = (v) => { const t = text(v, 400); return !t || /^(none|null|n\/?
 // A caller line with any content. Transcripts are "bot:" / "human:" lines ([ \t], not \s, so an
 // empty caller line can't borrow the next line's text).
 const hasCallerSpeech = (tx) => /^[ \t]*human[ \t]*:[ \t]*\S/im.test(tx || '');
+
+// The paid-question block of a reply, validated (MK-208). No block at all = the model did not read
+// the question: every field null, so the row's paid_to_call stays null and the back-fill picks it up.
+// asked:false wins over the answer; an unknown answer reads as unclear; taken_back needs a clear
+// yes or no; the quote is kept for yes and unclear only; the question is kept unless not asked.
+function paidOf(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  let answer = pick(raw.answer, PAID_ANSWERS, 'unclear');
+  if (raw.asked === false) answer = 'not_asked';
+  const asked = answer !== 'not_asked';
+  return {
+    asked,
+    question:   asked ? text(raw.question, 300) : null,
+    answer,
+    taken_back: raw.taken_back === true && (answer === 'yes' || answer === 'no'),
+    quote:      answer === 'yes' || answer === 'unclear' ? text(raw.quote, 300) : null,
+  };
+}
+// The Calls-tab flag for a yes: not transferred (connect_duration 0, the Sent column) = ended,
+// transferred = not_ended. Same rule as paid_flag_of() in migration 075.
+const paidFlagOf = (answer, connectDuration) => answer === 'yes' ? ((Number(connectDuration) || 0) > 0 ? 'not_ended' : 'ended') : null;
+// The five agent_call_evals columns for a validated block (or none).
+function paidColumns(paid, call) {
+  if (!paid) return { paid_to_call: null, paid_taken_back: null, paid_quote: null, paid_question: null, paid_flag: null };
+  return { paid_to_call: paid.answer, paid_taken_back: paid.taken_back, paid_quote: paid.quote, paid_question: paid.question,
+           paid_flag: paidFlagOf(paid.answer, call.connect_duration) };
+}
+const PAID_NOT_ASKED = { asked: false, question: null, answer: 'not_asked', taken_back: false, quote: null };
 
 // Code-decided verdict (design section 2), like geo_mismatch in process.js.
 function computeVerdict(e) {
@@ -212,6 +274,7 @@ function evalRow(call, e, verdict, model, usage) {
     prompt_version:   AGENT_PROMPT_VERSION,
     input_tokens:     usage ? usage.input  : null,
     output_tokens:    usage ? usage.output : null,
+    ...paidColumns(e.paid_call, call),
   };
 }
 
@@ -231,6 +294,7 @@ function buildAgentEvalRow(call, parsed, { rulesRegistered, model, usage }) {
   e.top_issue       = topIssue(p.top_issue);
   e.evidence        = (Array.isArray(p.evidence) ? p.evidence : []).filter(x => x && typeof x.quote === 'string' && x.quote.trim()).slice(0, 3)
                         .map(x => ({ finding: text(x.finding, 200), quote: text(x.quote, 300) }));
+  e.paid_call       = paidOf(p.paid_call);
   e.rules_registered = rulesRegistered;
   if (!rulesRegistered && e.script === 'missing_question') { e.script = 'good'; e.coerced = ['script: missing_question without registered rules']; }
   return evalRow(call, e, computeVerdict(e), model, usage);
@@ -244,7 +308,7 @@ function noConversationRow(call, rulesRegistered) {
     rules: [], intent_match: 'no_intent', disposition_matches_transcript: 'n/a',
     dropoff_stage: 'intro', drop_reason: 'caller_silent', understanding: null, script: null, agent_flags: [],
     summary: 'The caller never spoke, so there was no agent decision to grade.', top_issue: null, evidence: [],
-    confidence: 'high', rules_registered: rulesRegistered,
+    confidence: 'high', rules_registered: rulesRegistered, paid_call: { ...PAID_NOT_ASKED },
   };
   return evalRow(call, e, 'no_conversation', null, null);
 }
@@ -287,12 +351,12 @@ function buildUserMessage(call, agent) {
 // ── Gemini ────────────────────────────────────────────────────
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-function agentRequestBody(userMessage) {
+function agentRequestBody(userMessage, prompt = AGENT_PROMPT) {
   const generationConfig = { temperature: 0.1, maxOutputTokens: MAX_TOKENS, responseMimeType: 'application/json' };
   // Thinking tokens bill as output; keep them low and count them (usageOf).
   if (THINKING_LEVEL) generationConfig.thinkingConfig = { thinkingLevel: THINKING_LEVEL };
   return {
-    systemInstruction: { parts: [{ text: AGENT_PROMPT }] },
+    systemInstruction: { parts: [{ text: prompt }] },
     contents: [{ role: 'user', parts: [{ text: userMessage }] }],
     generationConfig,
   };
@@ -325,7 +389,7 @@ async function sb(path, { method = 'GET', body, prefer } = {}) {
   return t ? JSON.parse(t) : null;
 }
 
-const CALL_COLS = 'id,ivr_name,created_at,result,disposition,disposition_description,intent,vertical_name,ivr_duration,ascnd_transcript';
+const CALL_COLS = 'id,ivr_name,created_at,result,disposition,disposition_description,intent,vertical_name,ivr_duration,connect_duration,ascnd_transcript';
 
 async function loadAgentLookup() {
   const [agents, aliases] = await Promise.all([
@@ -360,6 +424,7 @@ async function upsertEvals(rows) {
 // ── Submit ────────────────────────────────────────────────────
 async function runSubmit() {
   const agentFor = await loadAgentLookup();
+  if (PAID_BACKFILL_DAYS > 0) return runPaidBackfill(agentFor);
   let calls = await fetchCandidates();
   if (!TEST_CALL_IDS.length) {
     const inFlight = await fetchInFlightIds();
@@ -383,18 +448,24 @@ async function runSubmit() {
   }
   if (noConv.length) { await upsertEvals(noConv); console.log(`  Wrote ${noConv.length} no_conversation row(s)`); }
   if (!talk.length) return;
+  await submitJobs(talk, c => agentRequestBody(buildUserMessage(c, agentFor(c.ivr_name))), AGENT_PROMPT_VERSION, 'agent');
+}
+
+// One Gemini batch job per GEMINI_CHUNK calls, each recorded in agent_eval_jobs under promptVersion
+// (the ingest routes on it: agent-* rows are full grades, paid-* rows update the paid columns only).
+async function submitJobs(calls, requestFor, promptVersion, kind) {
   if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY not set');
 
   const day = new Date().toISOString().slice(0, 10);
-  const jobs = chunk(talk, GEMINI_CHUNK);
+  const jobs = chunk(calls, GEMINI_CHUNK);
   let submitted = 0;
   for (let idx = 0; idx < jobs.length; idx++) {
     const group = jobs[idx];
-    const requests = group.map(c => ({ request: agentRequestBody(buildUserMessage(c, agentFor(c.ivr_name))), metadata: { key: c.id } }));
+    const requests = group.map(c => ({ request: requestFor(c), metadata: { key: c.id } }));
     let job;
     try {
       job = await gemini(`models/${AI_MODEL}:batchGenerateContent`,
-        { batch: { displayName: `blcalls-agent-${day}-${idx + 1}`, inputConfig: { requests: { requests } } } });
+        { batch: { displayName: `blcalls-${kind}-${day}-${idx + 1}`, inputConfig: { requests: { requests } } } });
     } catch (e) {
       // Batch quota (429) is shared with the call scorer: stop cleanly; the next run resumes.
       // Anything else (a rejected request, a bad key) fails the run so it shows in Actions.
@@ -404,14 +475,100 @@ async function runSubmit() {
       break;
     }
     await sb('agent_eval_jobs', { method: 'POST', prefer: 'return=minimal', body: {
-      job_name: job.name, model: AI_MODEL, prompt_version: AGENT_PROMPT_VERSION, status: 'submitted',
+      job_name: job.name, model: AI_MODEL, prompt_version: promptVersion, status: 'submitted',
       call_ids: group.map(c => c.id), call_count: group.length,
     } });
     console.log(`  Submitted ${job.name} (${group.length} calls)`);
     submitted++;
     if (idx < jobs.length - 1) await new Promise(r => setTimeout(r, 1000));
   }
-  console.log(`Submit done. ${submitted} agent job(s) recorded.`);
+  console.log(`Submit done. ${submitted} ${kind} job(s) recorded.`);
+}
+
+// ── Paid-question back-fill (MK-208) ──────────────────────────
+// Calls graded before agent-v1.2 have no paid answer. Read it with the short prompt, newest first,
+// BATCH_SIZE at a time; rows without caller speech are written as not_asked without a model call.
+const paidLine = (p) => p ? `paid ${p.answer}${p.taken_back ? ' (taken back)' : ''}` : 'paid (not read)';
+const buildPaidMessage = (call, agent) => `Agent: ${agent?.name || call.ivr_name}\n\nTranscript:\n${call.ascnd_transcript}`;
+const paidRequestBody = (userMessage) => agentRequestBody(userMessage, PAID_PROMPT);
+
+async function fetchPaidPending() {
+  const since = new Date(Date.now() - PAID_BACKFILL_DAYS * 86400000).toISOString();
+  return await sb(`agent_call_evals?select=call_id,verdict&paid_to_call=is.null&call_at=gte.${encodeURIComponent(since)}&order=call_at.desc&limit=${BATCH_SIZE}`) || [];
+}
+
+// Update the five paid columns of existing eval rows; nothing else on the row moves. Same payload
+// rows go in one PATCH (the not_asked bulk); the rest one PATCH each, 8 at a time.
+async function patchPaid(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const { call_id, ...cols } = r;
+    const key = JSON.stringify(cols);
+    if (!groups.has(key)) groups.set(key, { cols, ids: [] });
+    groups.get(key).ids.push(call_id);
+  }
+  const calls = [];
+  for (const { cols, ids } of groups.values()) for (const slice of chunk(ids, 100)) calls.push([cols, slice]);
+  let next = 0;
+  async function worker() {
+    while (next < calls.length) {
+      const [cols, ids] = calls[next++];
+      await sb(`agent_call_evals?call_id=in.(${ids.join(',')})`, { method: 'PATCH', prefer: 'return=minimal', body: cols });
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, calls.length) }, worker));
+}
+
+async function runPaidBackfill(agentFor) {
+  const pending = await fetchPaidPending();
+  const inFlight = await fetchInFlightIds();
+  const todo = pending.filter(r => !inFlight.has(r.call_id));
+  console.log(`Paid-question back-fill: ${pending.length} graded call(s) in the last ${PAID_BACKFILL_DAYS} days without an answer (max ${BATCH_SIZE}), ${todo.length} not already in an open job`);
+  if (!todo.length) return;
+  const silent = todo.filter(r => r.verdict === 'no_conversation').map(r => r.call_id);
+  const ids = todo.filter(r => r.verdict !== 'no_conversation').map(r => r.call_id);
+  const calls = [];
+  for (const slice of chunk(ids, 100)) calls.push(...(await sb(`canoe_calls?id=in.(${slice.join(',')})&select=${CALL_COLS}`) || []));
+  const talk  = calls.filter(c => hasCallerSpeech(c.ascnd_transcript));
+  const quiet = [...silent, ...calls.filter(c => !hasCallerSpeech(c.ascnd_transcript)).map(c => c.id)];
+  console.log(`  ${quiet.length} with no caller speech (not_asked, no model call), ${talk.length} for the model`);
+
+  if (DRY_RUN) {
+    for (const id of quiet) console.log(`  [dry-run] ${id}: paid not_asked`);
+    await runPaidDryRun(talk, agentFor);
+    return;
+  }
+  if (quiet.length) {
+    await patchPaid(quiet.map(call_id => ({ call_id, ...paidColumns(PAID_NOT_ASKED, {}) })));
+    console.log(`  Wrote ${quiet.length} not_asked row(s)`);
+  }
+  if (!talk.length) return;
+  await submitJobs(talk, c => paidRequestBody(buildPaidMessage(c, agentFor(c.ivr_name))), PAID_PROMPT_VERSION, 'paid');
+}
+
+async function runPaidDryRun(calls, agentFor) {
+  if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY not set');
+  const total = { input: 0, output: 0 }, answers = {};
+  let errors = 0, next = 0;
+  async function worker() {
+    while (next < calls.length) {
+      const c = calls[next++];
+      try {
+        const data = await gemini(`models/${AI_MODEL}:generateContent`, paidRequestBody(buildPaidMessage(c, agentFor(c.ivr_name))));
+        const usage = usageOf(data.usageMetadata);
+        total.input += usage.input; total.output += usage.output;
+        const parsed = parseModelJson((data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join(''));
+        const paid = paidOf(parsed && parsed.paid_call);
+        const key = paid ? paid.answer : 'not_read';
+        answers[key] = (answers[key] || 0) + 1;
+        console.log(`  [dry-run] ${c.id} ${c.ivr_name}: ${paidLine(paid)} -> flag ${paidFlagOf(paid && paid.answer, c.connect_duration) || 'none'} tokens ${usage.input}/${usage.output}`);
+        console.log(`    ${JSON.stringify(paid)}`);
+      } catch (e) { errors++; console.error(`  [dry-run] ${c.id}: ${e.message.slice(0, 300)}`); }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, calls.length) }, worker));
+  console.log(`Dry run done. Answers ${JSON.stringify(answers)}, errors ${errors}, tokens in ${total.input} / out ${total.output} (~$${(costOf(total) * 2).toFixed(4)} at sync price)`);
+  if (errors) process.exitCode = 1;
 }
 
 // Pre-go-live check: score synchronously and print each validated reply; nothing is written.
@@ -429,7 +586,7 @@ async function runDryRun(calls, agentFor, registered) {
         const parsed = parseModelJson((data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join(''));
         const row = buildAgentEvalRow(c, parsed, { rulesRegistered: registered(c), model: AI_MODEL, usage });
         verdicts[row.verdict] = (verdicts[row.verdict] || 0) + 1;
-        console.log(`  [dry-run] ${c.id} ${c.ivr_name}: ${row.verdict} (${row.decision} -> ${row.decision_verdict}) tokens ${usage.input}/${usage.output}`);
+        console.log(`  [dry-run] ${c.id} ${c.ivr_name}: ${row.verdict} (${row.decision} -> ${row.decision_verdict}) ${paidLine(row.eval.paid_call)} -> flag ${row.paid_flag || 'none'} tokens ${usage.input}/${usage.output}`);
         console.log(`    ${JSON.stringify(row.eval)}`);
       } catch (e) { errors++; console.error(`  [dry-run] ${c.id}: ${e.message.slice(0, 300)}`); }
     }
@@ -455,7 +612,7 @@ async function runIngest() {
         if (job.status !== 'processing') await sb(`agent_eval_jobs?id=eq.${job.id}`, { method: 'PATCH', prefer: 'return=minimal', body: { status: 'processing' } });
         continue;
       }
-      if (/SUCCEEDED/.test(state)) { await ingestAgentJob(job, data, agentFor); continue; }
+      if (/SUCCEEDED/.test(state)) { await (String(job.prompt_version || '').startsWith('paid-') ? ingestPaidJob(job, data) : ingestAgentJob(job, data, agentFor)); continue; }
       // Terminal failure: no eval rows were written, so the calls stay in the queue for a future submit.
       const status = /EXPIRED/.test(state) ? 'expired' : /CANCELLED/.test(state) ? 'cancelled' : 'failed';
       await sb(`agent_eval_jobs?id=eq.${job.id}`, { method: 'PATCH', prefer: 'return=minimal', body: { status, error: state, completed_at: new Date().toISOString() } });
@@ -473,7 +630,7 @@ async function ingestAgentJob(job, data, agentFor) {
   // Context the row needs (ivr, time) is re-read here: submit and ingest run in separate processes.
   const callById = {};
   for (const slice of chunk(callIds, 100)) {
-    for (const c of await sb(`canoe_calls?id=in.(${slice.join(',')})&select=id,ivr_name,created_at`) || []) callById[c.id] = c;
+    for (const c of await sb(`canoe_calls?id=in.(${slice.join(',')})&select=id,ivr_name,created_at,connect_duration`) || []) callById[c.id] = c;
   }
 
   const rows = [], total = { input: 0, output: 0 };
@@ -502,9 +659,46 @@ async function ingestAgentJob(job, data, agentFor) {
   if (errors && !rows.length) { console.error(`  Job ${job.job_name}: no usable replies`); process.exitCode = 1; }
 }
 
+// A paid-only job: each reply updates the five paid columns of the call's existing eval row. A reply
+// that cannot be parsed leaves the row's paid_to_call null, so the next back-fill run reads it again.
+async function ingestPaidJob(job, data) {
+  const callIds = job.call_ids || [];
+  const inline    = data.response?.inlinedResponses;
+  const responses = Array.isArray(inline) ? inline : (inline?.inlinedResponses || []);
+  const callById = {};
+  for (const slice of chunk(callIds, 100)) {
+    for (const c of await sb(`canoe_calls?id=in.(${slice.join(',')})&select=id,connect_duration`) || []) callById[c.id] = c;
+  }
+  const rows = [], total = { input: 0, output: 0 };
+  let errors = 0;
+  for (let i = 0; i < responses.length; i++) {
+    const item   = responses[i];
+    const callId = item.metadata?.key || callIds[i];
+    const call   = callById[callId];
+    if (!call) { errors++; continue; }
+    if (item.error) { console.error(`  [${callId}] item error: ${JSON.stringify(item.error).slice(0, 200)}`); errors++; continue; }
+    const usage = usageOf(item.response?.usageMetadata);
+    total.input += usage.input; total.output += usage.output;
+    let paid;
+    try { paid = paidOf(parseModelJson((item.response?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('')).paid_call); }
+    catch { console.error(`  [${callId}] could not parse response`); errors++; continue; }
+    if (!paid) { console.error(`  [${callId}] no paid_call block`); errors++; continue; }
+    rows.push({ call_id: callId, ...paidColumns(paid, call) });
+  }
+  await patchPaid(rows);
+  await sb(`agent_eval_jobs?id=eq.${job.id}`, { method: 'PATCH', prefer: 'return=minimal', body: {
+    status: 'completed', completed_at: new Date().toISOString(), error: errors ? `${errors} item error(s)` : null,
+    input_tokens: total.input, output_tokens: total.output,
+  } });
+  const tally = {};
+  for (const r of rows) tally[r.paid_to_call] = (tally[r.paid_to_call] || 0) + 1;
+  console.log(`  Ingested ${job.job_name} (paid): ${rows.length} answer(s) ${JSON.stringify(tally)}, errors ${errors}, tokens in ${total.input} / out ${total.output} (~$${costOf(total).toFixed(4)})`);
+  if (errors && !rows.length) { console.error(`  Job ${job.job_name}: no usable replies`); process.exitCode = 1; }
+}
+
 // ── Main ──────────────────────────────────────────────────────
 async function run() {
-  console.log(`Starting agent scoring: model ${AI_MODEL}, action ${BATCH_ACTION || '(none)'}, prompt ${AGENT_PROMPT_VERSION}${DRY_RUN ? ', dry run' : ''}`);
+  console.log(`Starting agent scoring: model ${AI_MODEL}, action ${BATCH_ACTION || '(none)'}, prompt ${AGENT_PROMPT_VERSION}${PAID_BACKFILL_DAYS > 0 ? `, paid-question back-fill ${PAID_BACKFILL_DAYS}d (${PAID_PROMPT_VERSION})` : ''}${DRY_RUN ? ', dry run' : ''}`);
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_KEY are required');
   if (!/^gemini/i.test(AI_MODEL)) throw new Error(`agent scoring needs a bare Gemini model id; got "${AI_MODEL}"`);
   if (BATCH_ACTION === 'submit') return runSubmit();
@@ -520,6 +714,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-  AGENT_PROMPT, AGENT_PROMPT_VERSION, hasCallerSpeech, computeVerdict, buildAgentEvalRow, noConversationRow,
-  agentIndex, buildUserMessage, agentRequestBody, runSubmit, runIngest, ingestAgentJob,
+  AGENT_PROMPT, AGENT_PROMPT_VERSION, PAID_PROMPT, PAID_PROMPT_VERSION, PAID_RULES, hasCallerSpeech, computeVerdict,
+  buildAgentEvalRow, noConversationRow, paidOf, paidFlagOf, paidColumns, buildPaidMessage, paidRequestBody,
+  agentIndex, buildUserMessage, agentRequestBody, runSubmit, runIngest, ingestAgentJob, ingestPaidJob,
 };

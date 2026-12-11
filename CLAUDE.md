@@ -25,7 +25,7 @@ compliance, and surfaces it in a single-page registry. Live on Netlify.
 
 ## Architecture (map)
 - **`index.html`** — the ENTIRE frontend. One file, vanilla HTML/CSS/JS, **no
-  framework, no build step.** Tabs: Agents, Insights, Calls (MK-176 overview on top of the call list), Review, Scores, Suspicious (MK-195/196/199/201 coached-caller queue: repeat callers over every call on record with a 30-day margin, transcript keyword search, phone number search, coached caller stats, Decided lists with the reason saved at verdict time, a Blocked in Canoe tick and a CSV export), Claude (connector setup + saved reports), Settings.
+  framework, no build step.** Tabs: Agents, Insights, Calls (MK-176 overview on top of the call list; MK-208 paid call admission flags: three Flag type options, two badges, a counts line and the "Paid call question" box in the drawer, read off `agent_call_evals.paid_*`), Review, Scores, Suspicious (MK-195/196/199/201 coached-caller queue: repeat callers over every call on record with a 30-day margin, transcript keyword search, phone number search, coached caller stats, Decided lists with the reason saved at verdict time, a Blocked in Canoe tick and a CSV export), Claude (connector setup + saved reports), Settings.
   Talks directly to Supabase REST via the `sbFetch()` helper; the Settings →
   model-calibration UI can dispatch the `process.yml` GitHub Action.
 - **`scripts/`** — Node jobs, run by GitHub Actions on a schedule (see `.github/workflows/`):
@@ -45,6 +45,10 @@ compliance, and surfaces it in a single-page registry. Live on Netlify.
     accounts, ignoring the enabled flag.
   - `agent_eval.js` — grades the AI agent's own side of ASCND calls into `agent_call_evals`
     (same two-phase Gemini batch; run by the process-submit/ingest workflows; never writes `canoe_calls`).
+    Prompt `agent-v1.2` also reads the "are you being paid to call" question (MK-208, `074`); a yes
+    becomes `paid_admission_ended` / `paid_admission_not_ended` in `canoe_calls.flags` through `075`'s
+    triggers (the one place the eval row moves a flag). `PAID_BACKFILL_DAYS=N` reads the question on
+    already-graded calls with the short `paid-v1` prompt, updating the five `paid_*` columns only.
 - **`supabase/`** — `migrations/`, `rollbacks/` + `tests/` (down scripts and SQL asserts for recent
   migrations), and edge fns `functions/hl-call-webhook` (ASCND/GHL webhook → `hl_call_data`) and
   `functions/mcp` (Claude connector: remote MCP server, reads via 066's `mcp_run_sql` as the signed-in user).
