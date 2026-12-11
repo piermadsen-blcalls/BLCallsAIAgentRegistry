@@ -10,7 +10,7 @@ Arrows show which way data moves. Each label says whether the move is a **push**
 it) or a **pull** (the receiver goes and fetches it), and when it happens.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph PHONE["Phone network and partners (outside this repo)"]
     CALLER(["Caller"])
     PUB["Publisher<br/>(sends the call)"]
