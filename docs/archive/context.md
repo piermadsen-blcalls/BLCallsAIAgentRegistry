@@ -1,3 +1,5 @@
+> **Archived 2026-12-11.** Snapshot of project context from August 2026, moved here from the repo root; the text below is unchanged. Several points are out of date (for example scoring now runs on the Gemini Batch API, the digest runs Mon + Thu, Jira tracking resumed under MK tickets). For the current state see [../README.md](../README.md).
+
 # BL Calls AI Agent Registry - Context
 
 > Auto-compiled 2026-08-10 from Granola (last 3 weeks), Outlook, and the Executive Reporting board. Sources listed at the bottom. Summaries only - no raw meeting/email contents.
