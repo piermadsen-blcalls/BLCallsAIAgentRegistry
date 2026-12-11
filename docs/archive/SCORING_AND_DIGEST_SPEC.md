@@ -1,3 +1,5 @@
+> **Archived 2026-12-11.** Scoring and digest spec from August 2026, moved here from the repo root; the text below is unchanged. Its build order has shipped and some details changed since (production now uses `gemini-3.6-flash` on the native Batch API, not OpenRouter). For the current state see [../README.md](../README.md).
+
 # Publisher/Advertiser Scoring + Compliance Digest — Spec & Build Plan
 
 _From a grill-me session with Pier, 2026-08-06. Decisions are locked unless listed under §4 (parked) or §6 (open)._
